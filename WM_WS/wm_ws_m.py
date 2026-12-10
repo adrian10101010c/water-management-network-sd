@@ -35,28 +35,36 @@ class WM_WS_M:
 
     def mantener_conexion_central(self):
         while self.running:
-            if not self.central_socket:
-                try:
-                    client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                    client.connect(self.central_address)
-                    self.central_socket = client
-                    msg = f"REG#{self.ws_id}#{self.location}"
-                    if self.enviar_a_central(msg):
-                        print(f"[MONITOR] Registrado con éxito en CENTRAL {self.central_address}")
-                        
-                        if not self.engine_conectado:
-                            time.sleep(0.1) 
-                            print(f"[MONITOR] Engine no detectado al arrancar. Notificando LEAK a CENTRAL...")
-                            self.enviar_a_central(f"LEAK#{self.ws_id}")
-                    else:
-                        self.central_socket.close()
-                        self.central_socket = None
-                except (ConnectionRefusedError, socket.error):
-                    print(f"[MONITOR {self.ws_id}] Imposible conectar con WM_Central en {self.central_address}. Reintentando en 5s...")
-                    self.central_socket = None
-                    time.sleep(5)
-            else:
-                time.sleep(2)
+            try:
+                with socket.create_connection(self.central_address, timeout=3) as sock:
+                    self.central_socket = sock
+                    if not self.enviar_a_central(f"REG#{self.ws_id}#{self.location}"):
+                        raise ConnectionError("Registro sin confirmar")
+                    print(f"[MONITOR] Registrado en CENTRAL {self.central_address}")
+                    ultimo = None
+                    while self.running:
+                        estado = self.estado_anterior
+                        if estado != ultimo:
+                            comando = "OK" if estado == "OK" else "LEAK"
+                            if not self.enviar_a_central(f"{comando}#{self.ws_id}"):
+                                raise ConnectionError("Estado sin confirmar")
+                            ultimo = estado
+                        sock.settimeout(0.5)
+                        try:
+                            datos = sock.recv(1)
+                        except socket.timeout:
+                            continue
+                        finally:
+                            sock.settimeout(3)
+                        if not datos:
+                            raise ConnectionError("Central ha cerrado la conexión")
+                        raise ConnectionError("Respuesta inesperada de Central")
+            except OSError as error:
+                if self.running:
+                    print(f"[MONITOR] Sin conexión con Central: {error}. ")
+                    time.sleep(1)
+            finally:
+                self.central_socket = None
 
     def enviar_a_central(self, msg: str) -> bool:
         try:
@@ -124,14 +132,12 @@ class WM_WS_M:
               
                 if respuesta == "OK" and self.estado_anterior != "OK":
                     print(f"[MONITOR] Engine en {addr} funcionando correctamente (OK). Notificando AVAILABLE a CENTRAL...")
-                    self.enviar_a_central(f"OK#{self.ws_id}")
                     self.estado_anterior = "OK"
                     self.engine_conectado = True
 
                 
                 elif respuesta == "KO" and self.estado_anterior != "KO":
                     print(f"[MONITOR] Avería (KO) detectada en {addr}. Notificando LEAK a CENTRAL...")
-                    self.enviar_a_central(f"LEAK#{self.ws_id}")
                     self.estado_anterior = "KO"
 
                 time.sleep(1)
@@ -145,8 +151,6 @@ class WM_WS_M:
             self.engine_conectado = False
             self.estado_anterior = "KO"
             print(f"[MONITOR] Engine en {addr} desconectado. Notificando LEAK a CENTRAL...")
-            if self.central_socket:
-                self.enviar_a_central(f"LEAK#{self.ws_id}")
 
 def main():
     if len(sys.argv) == 5:

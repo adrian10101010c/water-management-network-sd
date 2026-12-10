@@ -11,7 +11,12 @@ def iniciarBD():
             status TEXT NOT NULL, 
             flow REAL DEFAULT 0.0,
             accumulated_volume INTEGER DEFAULT 0,
-            operator TEXT
+            operator TEXT,
+            registered INTEGER DEFAULT 0,
+            auth_token TEXT,
+            symmetric_key TEXT,
+            weather_alert INTEGER DEFAULT 0,
+            weather_info TEXT DEFAULT 'Despejado'
         )
     ''')
 
@@ -19,6 +24,17 @@ def iniciarBD():
         CREATE TABLE IF NOT EXISTS operators (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL
+        )
+    ''')
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            ip_address TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            description TEXT NOT NULL
         )
     ''')
 
@@ -142,3 +158,47 @@ def finalizarRiegoEstacion(ws_id: str, status: str = "AVAILABLE"):
     finally:
         if conn:
             conn.close()
+
+def registrarRechazoInicio(ws_id: str, operator_id: str, motivo: str):
+    if motivo not in ("DISCONNECTED", "LEAK"):
+        return
+
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        with conn:
+            conn.execute("""
+                UPDATE watering_stations
+                SET status = ?, operator = NULL, flow = 0
+                WHERE id = ? AND operator = ? AND status = 'WATERING'
+            """, (motivo, ws_id, operator_id))
+    finally:
+        conn.close()
+
+
+def registrarAuditoria():
+    pass
+
+def obtenerAuditoria():
+    pass
+
+def altaRegistroEstacion():
+    pass
+
+def bajaRegistroEstacion():
+    pass
+
+def validarCredencialesWS():
+    pass
+
+def guardarClaveSimetrica():
+    pass
+
+def obtenerClaveSimetrica():
+    pass
+
+def revocarClaveSimetrica():
+    pass
+
+def actualizarClimaEstacion():
+    pass
+
