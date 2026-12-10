@@ -142,3 +142,18 @@ def finalizarRiegoEstacion(ws_id: str, status: str = "AVAILABLE"):
     finally:
         if conn:
             conn.close()
+
+def registrarRechazoInicio(ws_id: str, operator_id: str, motivo: str):
+    if motivo not in ("DISCONNECTED", "LEAK"):
+        return
+
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        with conn:
+            conn.execute("""
+                UPDATE watering_stations
+                SET status = ?, operator = NULL, flow = 0
+                WHERE id = ? AND operator = ? AND status = 'WATERING'
+            """, (motivo, ws_id, operator_id))
+    finally:
+        conn.close()

@@ -41,6 +41,8 @@ def handle_action():
         duracion = int(datos.get("duration", 60))
         central_instance.forzar_inicio_riego(ws_id, "WEB_ADMIN", duracion)
         msg = f"Riego iniciado en {ws_id} por {duracion} segundos."
+
+    
     elif action == "STOP":
         central_instance.forzar_bloqueo_estacion(ws_id)
         msg = f"Riego detenido y estación {ws_id} bloqueada."
@@ -213,23 +215,51 @@ class WM_Central:
                             self.producer.produce('wm-responses', value=json.dumps(resumen).encode('utf-8'), callback=self.delivery_report)
                             self.producer.poll(0)
                             print(f"\n[CENTRAL] Listado de estaciones enviado a {operator_id}")
+                    elif accion == "START_REJECTED":
+                        motivo = datos["reason"]
+                        database.registrarRechazoInicio(ws_id, operator_id, motivo)
+
+                        motivos = {
+                            "DISCONNECTED": "Monitor desconectado",
+                            "LEAK": "avería en la estación",
+                            "BUSY": "estación ocupada",
+                        }
+                        respuesta = {
+                            "operator_id": operator_id,
+                            "ws_id": ws_id,
+                            "status": "DENIED",
+                            "msg": f"Riego rechazado: {motivos.get(motivo, motivo)}.",
+                        }
+                        self.producer.produce(
+                            "wm-responses",
+                            value=json.dumps(respuesta).encode("utf-8"),
+                            callback=self.delivery_report,
+                        )
+                        self.producer.poll(0)
+                    
                     elif accion == "STOP":
                         volumen = datos.get("accumulated_volume", 0)
                         reason = datos.get("reason", "COMPLETED")
 
-                        estacion = database.obtenerEstacion(ws_id)
-                        estado_actual = estacion[2] if estacion else "AVAILABLE"
-                        if estado_actual != "OUT_OF_SERVICE":
-                            database.finalizarRiegoEstacion(ws_id) 
-                        else: 
-                            database.finalizarRiegoEstacion(ws_id, status="OUT_OF_SERVICE")
-
-                        if reason == "LEAK":
-                            msg_fo = f"ALERTA: Riego ABORTADO por fuga en la estación {ws_id}. Volumen: {volumen}L"
-                            print(f"\n[CENTRAL] Riego ABORTADO en {ws_id} por FUGA. Volumen total: {volumen}L")
+                        if reason == "DISCONNECTED":
+                            database.finalizarRiegoEstacion(ws_id, status="DISCONNECTED")
+                            msg_fo = (
+                                f"Riego interrumpido en {ws_id}: Monitor desconectado. "
+                                f"Volumen suministrado: {volumen:.2f} L."
+                            )
                         else:
-                            msg_fo = f"Riego completado. Volumen consumido: {volumen}L"
-                            print(f"\n[CENTRAL] Riego finalizado en {ws_id}. Volumen total: {volumen}L")
+                            estacion = database.obtenerEstacion(ws_id)
+                            estado = estacion[2] if estacion else "AVAILABLE"
+                            if estado == "WATERING":
+                                estado = "LEAK" if reason == "LEAK" else "AVAILABLE"
+                            database.finalizarRiegoEstacion(ws_id, status=estado)
+
+                            if reason == "LEAK":
+                                msg_fo = f"Riego interrumpido por fuga. Volumen: {volumen:.2f} L."
+                            else:
+                                msg_fo = f"Riego completado. Volumen: {volumen:.2f} L."
+
+                        print(f"[CENTRAL] {msg_fo}")
 
                         resumen = {
                             "operator_id": operator_id,

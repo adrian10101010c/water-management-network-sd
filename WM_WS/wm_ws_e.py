@@ -19,6 +19,9 @@ class WM_WS_E:
         self.flow_minutos = 10.0
         self.acummulated_volume = 0.0
         self.producer = None
+        self.monitor_disponible = False
+        self.lock_monitor = threading.RLock()
+        self.temporizador_activo = None
         
     def iniciar(self):
         self.running = True
@@ -69,12 +72,18 @@ class WM_WS_E:
                 if mensaje == "CHECK_HEALTH":
                     respuesta = protocol.empaquetarCadena(self.estado)
                     self.client_socket.sendall(respuesta)
+                    with self.lock_monitor:
+                        self.monitor_disponible = True
         except (ConnectionResetError, BrokenPipeError):
             print("[ENGINE] Conexión perdida con el Monitor.")
         except Exception as e:
             if self.running:
                 print(f"[ENGINE] Error comunicando con Monitor: {e}")
         finally:
+            with self.lock_monitor:
+                self.monitor_disponible = False
+                self.detener_riego(reason="DISCONNECTED")
+           
             if self.client_socket:
                 self.client_socket.close()
             self.client_socket = None
@@ -120,16 +129,46 @@ class WM_WS_E:
                         continue
                     orden = datos.get("order")
                     print(f"[ENGINE {self.ws_id}] Orden Kafka recibida: {orden}")
-            
-                    if orden == "START" and self.estado == "OK":
-                        self.is_watering = True
-                        self.operator = datos.get("operator_id")
-                        duracion = datos.get("duration", 60)
-                        if datos.get("flow") is not None:
-                            self.flow_minutos = float(datos.get("flow"))
-                        print(f"[ENGINE {self.ws_id}] Abriendo válvula. Riego iniciado por {duracion} segundos a {self.flow_minutos} L/min.")
-                
-                        threading.Thread(target=self.temporizador_riego, args=(duracion,), daemon=True).start()
+
+                    if orden == "START":
+                        with self.lock_monitor:
+                            motivo = None
+                            if not self.monitor_disponible:
+                                motivo = "DISCONNECTED"
+                            elif self.estado != "OK":
+                                motivo = "LEAK"
+                            elif self.is_watering:
+                                motivo = "BUSY"
+
+                            if motivo:
+                                rechazo = {
+                                    "action": "START_REJECTED",
+                                    "ws_id": self.ws_id,
+                                    "operator_id": datos["operator_id"],
+                                    "reason": motivo
+                                }
+                                self.producer.produce(
+                                    "wm-requests",
+                                    value=json.dumps(rechazo).encode("utf-8")
+                                )
+                                self.producer.poll(0)
+                                continue
+
+                            self.is_watering = True
+                            self.operator = datos.get("operator_id")
+                            duracion = datos.get("duration", 60)
+                            if datos.get("flow") is not None:
+                                self.flow_minutos = float(datos["flow"])
+
+                            print(f"[ENGINE {self.ws_id}] Riego iniciado por {duracion} s.")
+
+                            self.temporizador_activo = threading.Thread(
+                                target=self.temporizador_riego,
+                                args=(duracion,),
+                                daemon=True,
+                            )
+                            self.temporizador_activo.start()
+
                     elif orden == "STOP":
                         self.detener_riego()
                         pass
@@ -143,13 +182,17 @@ class WM_WS_E:
             consumer.close()
 
     def temporizador_riego(self, duration):
-            time.sleep(duration + 0.1) 
-            if self.is_watering:
+        time.sleep(duration + 0.1)
+        with self.lock_monitor:
+            if self.temporizador_activo is threading.current_thread():
                 self.detener_riego()
-                print(f"[ENGINE {self.ws_id}] Tiempo de riego de {duration}s finalizado automáticamente.")
 
     def detener_riego(self, reason="COMPLETED"):
-        if self.is_watering:
+        with self.lock_monitor:
+            self.temporizador_activo = None
+            if not self.is_watering:
+                return
+
             self.is_watering = False
             print(f"[ENGINE {self.ws_id}] Cerrando válvula. Riego detenido (Motivo: {reason}).")
 
@@ -159,10 +202,14 @@ class WM_WS_E:
                     "ws_id": self.ws_id,
                     "operator_id": self.operator,
                     "accumulated_volume": self.acummulated_volume,
-                    "reason": reason  
+                    "reason": reason
                 }
-                self.producer.produce('wm-requests', value=json.dumps(notificacion).encode('utf-8'), callback=self.delivery_report)
-                self.producer.flush() 
+                self.producer.produce(
+                    "wm-requests",
+                    value=json.dumps(notificacion).encode("utf-8"),
+                    callback=self.delivery_report
+                )
+                self.producer.flush()
 
             self.operator = None
             self.acummulated_volume = 0.0
