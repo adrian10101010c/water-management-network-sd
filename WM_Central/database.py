@@ -1,4 +1,5 @@
 import sqlite3
+import datetime
 DB_FILE="water_management.db"
 
 def iniciarBD():
@@ -175,11 +176,37 @@ def registrarRechazoInicio(ws_id: str, operator_id: str, motivo: str):
         conn.close()
 
 
-def registrarAuditoria():
-    pass
+def registrarAuditoria(actor: str, ip_address: str, event_type: str, description: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        tiempoAhora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute('''
+            INSERT INTO audit_logs (timestamp, actor, ip_address, event_type, description) VALUES (?, ?, ?, ?, ?)
+        ''', (tiempoAhora, actor, ip_address, event_type, description))
+        conn.commit()
+    except Exception as e:
+        print(f"[DATABASE] Error al registrar auditoría: {e}")
+    finally:
+        if conn:
+            conn.close()
 
-def obtenerAuditoria():
-    pass
+def obtenerAuditoria(limite: int = 50):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?
+        ''', (limite,))
+        return cursor.fetchall()
+    except Exception as e:
+        print(f"[DATABASE] Error al obtener auditoría: {e}")
+        return []
+    finally:
+        if conn:
+            conn.close()
 
 def altaRegistroEstacion():
     pass
