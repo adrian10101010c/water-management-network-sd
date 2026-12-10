@@ -201,4 +201,3 @@ def revocarClaveSimetrica():
 
 def actualizarClimaEstacion():
     pass
-
