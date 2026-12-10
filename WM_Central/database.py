@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import datetime, timedelta
 DB_FILE="water_management.db"
 
 def iniciarBD():
@@ -11,7 +12,13 @@ def iniciarBD():
             status TEXT NOT NULL, 
             flow REAL DEFAULT 0.0,
             accumulated_volume INTEGER DEFAULT 0,
-            operator TEXT
+            operator TEXT,
+            registered INTEGER DEFAULT 0,
+            auth_token TEXT,
+            token_expiration TEXT,
+            symmetric_key TEXT,
+            weather_alert INTEGER DEFAULT 0,
+            weather_info TEXT DEFAULT 'Despejado'
         )
     ''')
 
@@ -19,6 +26,17 @@ def iniciarBD():
         CREATE TABLE IF NOT EXISTS operators (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL
+        )
+    ''')
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            ip_address TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            description TEXT NOT NULL
         )
     ''')
 
@@ -157,3 +175,166 @@ def registrarRechazoInicio(ws_id: str, operator_id: str, motivo: str):
             """, (motivo, ws_id, operator_id))
     finally:
         conn.close()
+
+
+def registrarAuditoria(actor: str, ip_address: str, event_type: str, description: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        tiempoAhora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute('''
+            INSERT INTO audit_logs (timestamp, actor, ip_address, event_type, description) VALUES (?, ?, ?, ?, ?)
+        ''', (tiempoAhora, actor, ip_address, event_type, description))
+        conn.commit()
+    except Exception as e:
+        print(f"[DATABASE] Error al registrar auditoría: {e}")
+    finally:
+        if conn:
+            conn.close()
+
+def obtenerAuditoria(limite: int = 50):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?
+        ''', (limite,))
+        return cursor.fetchall()
+    except Exception as e:
+        print(f"[DATABASE] Error al obtener auditoría: {e}")
+        return []
+    finally:
+        if conn:
+            conn.close()
+
+def altaRegistroEstacion(ws_id: str, location: str, auth_token: str, validez_mins: int = 30):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        expira = (datetime.now() + timedelta(minutes=validez_mins)).strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute('''
+            INSERT INTO watering_stations (id, location, status, registered, auth_token, token_expiration) VALUES (?, ?, 'DISCONNECTED', 1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET location = excluded.location, registered = 1, auth_token = excluded.auth_token, token_expiration = excluded.token_expiration, symmetric_key = NULL
+        ''', (ws_id, location, auth_token, expira))
+        conn.commit()
+        return expira
+    except Exception as e:
+        print(f"[DATABASE] Error en alta de registro: {e}")
+        return None
+    finally:
+        if conn:
+            conn.close()
+
+def bajaRegistroEstacion(ws_id: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            DELETE FROM watering_stations WHERE id = ?
+        ''', (ws_id,))
+        filas = cursor.rowcount
+        conn.commit()
+        return filas > 0
+    except Exception as e:
+        print(f"[DATABASE] Error en baja de registro: {e}")
+        return False
+    finally:
+        if conn:
+            conn.close()
+
+def validarCredencialesWS(ws_id: str, auth_token: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT registered, auth_token, token_expiration FROM watering_stations WHERE id = ?
+        ''', (ws_id,))
+        fila = cursor.fetchone()
+        if not fila or fila[0] != 1:
+            return (False, "Estación no registrada en WM_Registry")
+        elif fila[1] != auth_token:
+            return (False, "Token de autenticación inválido")
+        elif fila[2]:
+            expira = datetime.strptime(fila[2], "%Y-%m-%d %H:%M:%S")
+            if datetime.now() > expira:
+                return (False, "Token de autenticación caducado. Renueve registro en WM_Registry.")
+        return (True, "OK")
+    except Exception as e:
+        return (False, f"Error interno validando credenciales: {e}")
+    finally:
+        if conn:
+            conn.close()
+
+def guardarClaveSimetrica(ws_id: str, sym_key: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE watering_stations SET symmetric_key = ?, status = 'AVAILABLE', flow = 0.0 WHERE id = ?
+        ''', (sym_key, ws_id))
+        conn.commit()
+    except Exception as e:
+        print(f"[DATABASE] Error guardando clave simétrica: {e}")
+    finally:
+        if conn:
+            conn.close()
+
+def obtenerClaveSimetrica(ws_id: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT symmetric_key FROM watering_stations WHERE id = ?
+        ''', (ws_id,))
+        fila = cursor.fetchone()
+        return fila[0] if fila else None
+    except Exception as e:
+        print(f"[DATABASE] Error obteniendo clave simétrica: {e}")
+        return None
+    finally:
+        if conn:
+            conn.close()
+
+def revocarClaveSimetrica(ws_id: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE watering_stations SET symmetric_key = NULL, status = 'OUT_OF_SERVICE', flow = 0.0, operator = NULL WHERE id = ?
+        ''', (ws_id,))
+        filas = cursor.rowcount
+        return filas > 0
+    except Exception as e:
+        print(f"[DATABASE] Error revocando clave simétrica: {e}")
+        return False
+    finally:
+        if conn:
+            conn.close()
+
+def actualizarClimaEstacion(ws_id: str, alerta: bool, info_clima: str, nueva_ciudad: str = None):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        if nueva_ciudad:
+            cursor.execute('''
+                UPDATE watering_stations SET weather_alert = ?, weather_info = ?, location = ? WHERE id = ?
+            ''', (1 if alerta else 0, info_clima, nueva_ciudad, ws_id))
+        else:
+            cursor.execute('''
+                UPDATE watering_stations SET weather_alert = ?, weather_info = ? WHERE id = ?
+            ''', (1 if alerta else 0, info_clima, ws_id))
+        conn.commit()
+    except Exception as e:
+        print(f"[DATABASE] Error actualizando clima de la estación: {e}")
+    finally:
+        if conn:
+            conn.close()
