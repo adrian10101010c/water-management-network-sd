@@ -13,24 +13,12 @@ central_instance = None
 log = logging.getLogger('werkzeug')
 log.setLevel(logging.ERROR)
 app = Flask(__name__)
+
 @app.route('/')
 def index():
     return render_template('index.html')
 
-@app.route('/api/stations')
-def get_stations():
-    estacionesBD = database.obtenerEstaciones()
-    estaciones = []
-    for ws in estacionesBD:
-        estaciones.append({
-            "id": ws[0],
-            "location": ws[1],
-            "status": ws[2],
-            "flow": ws[3],
-            "accumulated_volume": ws[4],
-            "operator": ws[5]
-        })
-    return jsonify(estaciones)
+
 
 @app.route('/api/action', methods=['POST'])
 def handle_action():
@@ -57,6 +45,50 @@ def handle_action():
         return jsonify({"msg": "Acción desconocida"}), 400
     return jsonify({"msg": msg})
 
+
+@app.route('/api/stations', methods=['GET'])
+def get_stations():
+    estacionesBD = database.obtenerEstaciones()
+    estaciones = []
+    with central_instance.lock_clima:
+        clima_copia = dict(central_instance.clima_estaciones)
+
+    for ws in estacionesBD:
+        estaciones.append({
+            "id": ws[0],
+            "location": ws[1],
+            "status": ws[2],
+            "flow": ws[3],
+            "accumulated_volume": ws[4],
+            "operator": ws[5],
+            "weather": clima_copia.get(ws[0])
+        })
+    return jsonify(estaciones)
+
+@app.route('/api/weather', methods=['GET'])
+def get_weather():
+    with central_instance.lock_clima:
+        return jsonify(central_instance.clima_estaciones)
+
+@app.route('/api/weather/alert', methods=['POST'])
+def post_weather_alert():
+    datos = request.get_json(silent=True) or {}
+    ws_id = datos.get("ws_id")
+    if not ws_id:
+        return jsonify({"msg": "Falta ws_id"}), 400
+
+    city = datos.get("city", "")
+    temp_c = float(datos.get("temp_c", 20.0))
+    condition = datos.get("condition", "Clear")
+    alert = bool(datos.get("alert", False))
+
+    ok, msg = central_instance.procesar_clima_estacion(ws_id, city, temp_c, condition, alert)
+    if not ok:
+        return jsonify({"msg": msg}), 404
+    return jsonify({"msg": msg}), 200
+
+
+
 def iniciar_servidor_web(puerto=8080):
     app.run(host='0.0.0.0', port=puerto, debug=False, use_reloader= False)
 
@@ -67,6 +99,11 @@ class WM_Central:
         self.server_socket = None
         self.running = False
         self.producer = None
+
+        self.lock_clima = threading.Lock()
+        self.bloqueo_climatico_pendiente = set() 
+        self.bloqueadas_por_clima = set()        
+        self.clima_estaciones = {}
 
     def iniciar(self):
         self.running = True
@@ -252,6 +289,16 @@ class WM_Central:
                             estado = estacion[2] if estacion else "AVAILABLE"
                             if estado == "WATERING":
                                 estado = "LEAK" if reason == "LEAK" else "AVAILABLE"
+
+                            with self.lock_clima:
+                                if ws_id in self.bloqueo_climatico_pendiente:
+                                    self.bloqueo_climatico_pendiente.remove(ws_id)
+                                    self.bloqueadas_por_clima.add(ws_id)
+                                    estado = "OUT_OF_SERVICE"
+                                    print(f"[CENTRAL - CLIMA] Riego finalizado en {ws_id}. "
+                                          f"Aplicando parada por alerta climática -> OUT_OF_SERVICE.")
+
+                                    
                             database.finalizarRiegoEstacion(ws_id, status=estado)
 
                             if reason == "LEAK":
@@ -370,6 +417,47 @@ class WM_Central:
         else:
             print(f"[CENTRAL] Ignorado: Intento de activar {ws_id} desde {estado_actual}.")
             return f"Acción denegada: Solo se puede activar desde OUT_OF_SERVICE."
+
+
+    def procesar_clima_estacion(self, ws_id: str, city: str, temp_c: float, condition: str, alert: bool):
+            estacion = database.obtenerEstacion(ws_id)
+            if not estacion:
+                return False, f"Estación {ws_id} no encontrada"
+
+            with self.lock_clima:
+                self.clima_estaciones[ws_id] = {
+                    "city": city,
+                    "temp_c": round(temp_c, 2),
+                    "condition": condition,
+                    "alert": alert
+                }
+
+                estado_actual = estacion[2]
+
+                if alert:
+                    if estado_actual == "WATERING":
+                        
+                        self.bloqueo_climatico_pendiente.add(ws_id)
+                        print(f"[CENTRAL - CLIMA] Alerta en {ws_id} ({city}: {temp_c:.1f}°C, {condition}). "
+                            f"Se bloqueará al finalizar el riego actual.")
+                    elif estado_actual in ["AVAILABLE", "LEAK"]:
+                        database.actualizarEstado(ws_id, "OUT_OF_SERVICE")
+                        self.bloqueadas_por_clima.add(ws_id)
+                        self.enviar_orden_a_estacion(ws_id, "STOP")
+                        print(f"[CENTRAL - CLIMA] Alerta en {ws_id} ({city}: {temp_c:.1f}°C, {condition}). "
+                            f"Estado -> OUT_OF_SERVICE.")
+                else:
+                    
+                    self.bloqueo_climatico_pendiente.discard(ws_id)
+                    if ws_id in self.bloqueadas_por_clima:
+                        self.bloqueadas_por_clima.remove(ws_id)
+                        if estado_actual == "OUT_OF_SERVICE":
+                            database.actualizarEstado(ws_id, "AVAILABLE")
+                            self.enviar_orden_a_estacion(ws_id, "ACTIVATE")
+                            print(f"[CENTRAL - CLIMA] Clima favorable en {ws_id} ({city}). "
+                                f"Estación restaurada -> AVAILABLE.")
+
+            return True, "Clima procesado correctamente"
 
 def main():
         if len(sys.argv) < 3:
