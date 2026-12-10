@@ -1,5 +1,5 @@
 import sqlite3
-import datetime
+from datetime import datetime, timedelta
 DB_FILE="water_management.db"
 
 def iniciarBD():
@@ -15,6 +15,7 @@ def iniciarBD():
             operator TEXT,
             registered INTEGER DEFAULT 0,
             auth_token TEXT,
+            token_expiration TEXT,
             symmetric_key TEXT,
             weather_alert INTEGER DEFAULT 0,
             weather_info TEXT DEFAULT 'Despejado'
@@ -208,11 +209,42 @@ def obtenerAuditoria(limite: int = 50):
         if conn:
             conn.close()
 
-def altaRegistroEstacion():
-    pass
+def altaRegistroEstacion(ws_id: str, location: str, auth_token: str, validez_mins: int = 30):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        expira = (datetime.now() + timedelta(minutes=validez_mins)).strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute('''
+            INSERT INTO watering_stations (id, location, status, registered, auth_token, token_expiration) VALUES (?, ?, 'DISCONNECTED', 1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET location = excluded.location, registered = 1, auth_token = excluded.auth_token, token_expiration = excluded.token_expiration, symmetric_key = NULL
+        ''', (ws_id, location, auth_token, expira))
+        conn.commit()
+        return expira
+    except Exception as e:
+        print(f"[DATABASE] Error en alta de registro: {e}")
+        return None
+    finally:
+        if conn:
+            conn.close()
 
-def bajaRegistroEstacion():
-    pass
+def bajaRegistroEstacion(ws_id: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            DELETE FROM watering_stations WHERE id = ?
+        ''', (ws_id,))
+        filas = cursor.rowcount
+        conn.commit()
+        return filas > 0
+    except Exception as e:
+        print(f"[DATABASE] Error en baja de registro: {e}")
+        return False
+    finally:
+        if conn:
+            conn.close()
 
 def validarCredencialesWS():
     pass
