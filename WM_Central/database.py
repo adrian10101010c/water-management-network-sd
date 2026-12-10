@@ -246,17 +246,95 @@ def bajaRegistroEstacion(ws_id: str):
         if conn:
             conn.close()
 
-def validarCredencialesWS():
-    pass
+def validarCredencialesWS(ws_id: str, auth_token: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT registered, auth_token, token_expiration FROM watering_stations WHERE id = ?
+        ''', (ws_id,))
+        fila = cursor.fetchone()
+        if not fila or fila[0] != 1:
+            return (False, "Estación no registrada en WM_Registry")
+        elif fila[1] != auth_token:
+            return (False, "Token de autenticación inválido")
+        elif fila[2]:
+            expira = datetime.strptime(fila[2], "%Y-%m-%d %H:%M:%S")
+            if datetime.now() > expira:
+                return (False, "Token de autenticación caducado. Renueve registro en WM_Registry.")
+        return (True, "OK")
+    except Exception as e:
+        return (False, f"Error interno validando credenciales: {e}")
+    finally:
+        if conn:
+            conn.close()
 
-def guardarClaveSimetrica():
-    pass
+def guardarClaveSimetrica(ws_id: str, sym_key: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE watering_stations SET symmetric_key = ?, status = 'AVAILABLE', flow = 0.0 WHERE id = ?
+        ''', (sym_key, ws_id))
+        conn.commit()
+    except Exception as e:
+        print(f"[DATABASE] Error guardando clave simétrica: {e}")
+    finally:
+        if conn:
+            conn.close()
 
-def obtenerClaveSimetrica():
-    pass
+def obtenerClaveSimetrica(ws_id: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT symmetric_key FROM watering_stations WHERE id = ?
+        ''', (ws_id,))
+        fila = cursor.fetchone()
+        return fila[0] if fila else None
+    except Exception as e:
+        print(f"[DATABASE] Error obteniendo clave simétrica: {e}")
+        return None
+    finally:
+        if conn:
+            conn.close()
 
-def revocarClaveSimetrica():
-    pass
+def revocarClaveSimetrica(ws_id: str):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE watering_stations SET symmetric_key = NULL, status = 'OUT_OF_SERVICE', flow = 0.0, operator = NULL WHERE id = ?
+        ''', (ws_id,))
+        filas = cursor.rowcount
+        return filas > 0
+    except Exception as e:
+        print(f"[DATABASE] Error revocando clave simétrica: {e}")
+        return False
+    finally:
+        if conn:
+            conn.close()
 
-def actualizarClimaEstacion():
-    pass
+def actualizarClimaEstacion(ws_id: str, alerta: bool, info_clima: str, nueva_ciudad: str = None):
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        if nueva_ciudad:
+            cursor.execute('''
+                UPDATE watering_stations SET weather_alert = ?, weather_info = ?, location = ? WHERE id = ?
+            ''', (1 if alerta else 0, info_clima, nueva_ciudad, ws_id))
+        else:
+            cursor.execute('''
+                UPDATE watering_stations SET weather_alert = ?, weather_info = ? WHERE id = ?
+            ''', (1 if alerta else 0, info_clima, ws_id))
+        conn.commit()
+    except Exception as e:
+        print(f"[DATABASE] Error actualizando clima de la estación: {e}")
+    finally:
+        if conn:
+            conn.close()
