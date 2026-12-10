@@ -14,7 +14,7 @@ class WM_WS_M:
         self.running = False
         self.server_socket = None
         self.estado_anterior = "KO"      
-        self.engine_conectado = False    
+    
 
     def iniciar(self):
         self.running = True
@@ -133,7 +133,7 @@ class WM_WS_M:
                 if respuesta == "OK" and self.estado_anterior != "OK":
                     print(f"[MONITOR] Engine en {addr} funcionando correctamente (OK). Notificando AVAILABLE a CENTRAL...")
                     self.estado_anterior = "OK"
-                    self.engine_conectado = True
+                    
 
                 
                 elif respuesta == "KO" and self.estado_anterior != "KO":
@@ -148,7 +148,7 @@ class WM_WS_M:
             print(f"[MONITOR] Error con el engine {addr}: {e}")
         finally:
             client_socket.close()
-            self.engine_conectado = False
+            
             self.estado_anterior = "KO"
             print(f"[MONITOR] Engine en {addr} desconectado. Notificando LEAK a CENTRAL...")
 
