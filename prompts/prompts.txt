@@ -9,7 +9,7 @@ wm_central.py:
 - Una vez establecida una conexión por sockets, cómo hago para que el programa quede a la espera de recibir bytes?
 - Al reiniciar rápidamente tras pararlo, me sale el error "Address already in use". Que debo utilizar para que el puerto este disponible si reinicio rápido?
 - Como realizamos para conectar la información de wm_central a index.html
-
+- Mediante qué mecanismo deben conectarse api_central y central?
 wm_monitor.py:
 - Cómo establezco un timeout para un socket?
 
@@ -24,6 +24,11 @@ index.html:
 - Que paleta de colores piden en la práctica para usar en html en cada lugar
 - Que script debo utilizar para que aparezcan las estaciones
 
+Front:
+
+
+wm_w.py:
+    ¿Qué formato tiene el JSON que devuelve openweather? Ponme un ejemplo y explícame cómo leer esos campos en Python
 Extras:
 - Porque no se abre la web si deberia estar conectada a docker
 - Como puedo hacer para agregar varios botones funcionales para poder regar, bloquear la estacion, quitar el bloqueo de la estación y cambiar el caudal. Que no se puedan activar cuando esta en modo desconectado ni en leak

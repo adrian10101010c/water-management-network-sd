@@ -9,10 +9,11 @@ let previous = null;
 const number = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 });
 const measure = (value, unit) => value == null ? '—' : number.format(value) + ' ' + unit;
 
-function showControls(id) {
+function showControls(id, action, label) {
   selected = id;
-  el('station').textContent = 'Control de ' + id;
+  el('station').textContent = label + ' · ' + id;
   el('command').reset();
+  el('action').value = action;
   updateAmount();
   el('result').textContent = '';
   el('controls').showModal();
@@ -24,6 +25,7 @@ function render() {
   for (const ws of stations) {
     if (!(ws.id + ' ' + ws.location).toLocaleLowerCase('es').includes(query)) continue;
     const row = body.appendChild(document.createElement('tr'));
+    row.className = ws.status;
     const name = row.insertCell();
     name.textContent = ws.id;
     name.appendChild(document.createElement('small')).textContent = ws.location;
@@ -33,17 +35,32 @@ function render() {
     const weather = ws.weather;
     const climate = weather ? [measure(weather.temp_c, '°C'), weather.condition,
       weather.alert ? 'Alerta' : ''].filter(Boolean).join(' · ') : 'Sin datos';
-    for (const text of [measure(ws.flow, 'L/min'), measure(ws.accumulated_volume, 'L'),
-                        ws.operator || '—', climate]) row.insertCell().textContent = text;
-    const button = row.insertCell().appendChild(document.createElement('button'));
-    button.textContent = 'Gestionar';
-    button.setAttribute('aria-label', 'Gestionar ' + ws.id);
-    button.onclick = () => showControls(ws.id);
+    for (const [label, text] of [
+      ['Caudal', measure(ws.flow, 'L/min')], ['Volumen', measure(ws.accumulated_volume, 'L')],
+      ['Operario', ws.operator || '—'], ['Clima', climate]
+    ]) {
+      const cell = row.insertCell();
+      cell.dataset.label = label;
+      cell.textContent = text;
+      if (label === 'Clima' && weather?.alert) cell.className = 'alarm';
+    }
+    const actions = row.insertCell().appendChild(document.createElement('div'));
+    actions.className = 'actions';
+    for (const [action, label] of [['START','Regar'], ['STOP','Bloquear'], ['ACTIVATE','Activar'], ['SET_FLOW','Caudal']]) {
+      const button = actions.appendChild(document.createElement('button'));
+      button.textContent = label;
+      button.setAttribute('aria-label', label + ' · ' + ws.id);
+      if (action === 'STOP') button.className = 'block';
+      button.onclick = () => showControls(ws.id, action, label);
+    }
   }
   el('empty').hidden = body.childNodes.length > 0;
   el('empty').textContent = stations.length ? 'Sin coincidencias.' : 'Todavía no hay estaciones.';
   el('rows').replaceChildren(body);
-  el('total').textContent = stations.length;
+  el('total').textContent = stations.every(ws => ws.registered != null)
+    ? stations.filter(ws => ws.registered === true || ws.registered === 1).length : '—';
+  el('available').textContent = stations.filter(ws => ws.status === 'AVAILABLE').length;
+  el('offline').textContent = stations.filter(ws => ws.status === 'OUT_OF_SERVICE').length;
   el('active').textContent = stations.filter(ws => ws.status === 'WATERING').length;
   el('alerts').textContent = stations.filter(ws => ws.weather?.alert).length;
 }
