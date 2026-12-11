@@ -9,7 +9,7 @@ Kafka (Broker): 51.20.107.241:9092
 https://pr-04b76ab175064befa874d726f35079b7.ecs.eu-north-1.on.aws/
 
 
-Comandos ejecución de ejemplo (en local sin contenedores):
+Comandos ejecución de ejemplo:
 Kafka:
     sudo docker compose up -d
 
