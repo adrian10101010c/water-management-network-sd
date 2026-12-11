@@ -2,7 +2,10 @@ import requests
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
+app.logger.manager.getLogger('werkzeug').disabled = True
+
 CENTRAL = "http://127.0.0.1:8081"
+
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 
 
@@ -54,4 +57,4 @@ def enviar():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080, use_reloader=False)
+    app.run(host="0.0.0.0", port=8080, use_reloader=False, debug=False)
