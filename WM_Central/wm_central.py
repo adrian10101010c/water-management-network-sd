@@ -6,7 +6,7 @@ import json
 import database
 import protocol
 from confluent_kafka import Producer, Consumer, KafkaException, KafkaError
-from flask import Flask, render_template, jsonify, request
+from flask import Flask, jsonify, request
 import logging
 
 central_instance = None
@@ -14,13 +14,7 @@ log = logging.getLogger('werkzeug')
 log.setLevel(logging.ERROR)
 app = Flask(__name__)
 
-@app.route('/')
-def index():
-    return render_template('index.html')
-
-
-
-@app.route('/api/action', methods=['POST'])
+@app.route('/internal/action', methods=['POST'])
 def handle_action():
     datos = request.json
     ws_id = datos.get("ws_id")
@@ -46,7 +40,7 @@ def handle_action():
     return jsonify({"msg": msg})
 
 
-@app.route('/api/stations', methods=['GET'])
+@app.route('/internal/stations', methods=['GET'])
 def get_stations():
     estacionesBD = database.obtenerEstaciones()
     estaciones = []
@@ -65,12 +59,27 @@ def get_stations():
         })
     return jsonify(estaciones)
 
-@app.route('/api/weather', methods=['GET'])
+@app.route('/internal/irrigations', methods=['GET'])
+def get_irrigations():
+    riegos = []
+
+    for ws in database.obtenerEstaciones():
+        if ws[2] == "WATERING":
+            riegos.append({
+                "id": ws[0],
+                "location": ws[1],
+                "flow": ws[3],
+                "operator": ws[5]
+            })
+
+    return jsonify(riegos)
+
+@app.route('/internal/weather', methods=['GET'])
 def get_weather():
     with central_instance.lock_clima:
         return jsonify(central_instance.clima_estaciones)
-
-@app.route('/api/weather/alert', methods=['POST'])
+    
+@app.route('/internal/weather/alert', methods=['POST'])
 def post_weather_alert():
     datos = request.get_json(silent=True) or {}
     ws_id = datos.get("ws_id")
@@ -87,10 +96,9 @@ def post_weather_alert():
         return jsonify({"msg": msg}), 404
     return jsonify({"msg": msg}), 200
 
+def iniciar_http_interno(puerto=8081):
+    app.run(host='0.0.0.0', port=puerto, debug=False, use_reloader=False)
 
-
-def iniciar_servidor_web(puerto=8080):
-    app.run(host='0.0.0.0', port=puerto, debug=False, use_reloader= False)
 
 class WM_Central:
     def __init__(self, socket_port, broker_address):
@@ -113,8 +121,8 @@ class WM_Central:
         threading.Thread(target=self.escuchar_sockets, daemon=True).start()
         threading.Thread(target=self.consumir_peticiones, daemon=True).start()
         threading.Thread(target=self.consumir_telemetria, daemon=True).start()
-        threading.Thread(target=iniciar_servidor_web, args=(8080,), daemon=True).start()
-        print("[CENTRAL] Panel web de monitorización activo en http://localhost:8080")
+        threading.Thread(target=iniciar_http_interno, daemon=True).start()
+        print("[CENTRAL] Panel web de monitorización activo en http://localhost:3000/")
         try:
             while self.running:
                 time.sleep(1)
