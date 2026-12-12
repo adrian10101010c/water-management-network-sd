@@ -1,14 +1,15 @@
+import os
 import requests
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 app.logger.manager.getLogger('werkzeug').disabled = True
 
-CENTRAL = "http://127.0.0.1:8081"
+CENTRAL = os.getenv("CENTRAL_URL", "http://127.0.0.1:8081").rstrip("/")
 
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 
-
+@app.get("/api/events")
 def consultar(recurso, datos=None):
     try:
         respuesta = requests.request(
@@ -42,6 +43,13 @@ def riegos_en_curso():
 def clima():
     return consultar("weather")
 
+@app.get("/api/errors")
+def errores():
+    return consultar("errors")
+
+@app.get("/api/audit")
+def auditoria():
+    return consultar("audit")
 
 @app.post("/api/action")
 @app.post("/api/weather/alert")
@@ -57,4 +65,5 @@ def enviar():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080, use_reloader=False, debug=False)
+    puerto = int(os.getenv("API_PORT", 8080))
+    app.run(host="0.0.0.0", port=puerto, use_reloader=False, debug=False)

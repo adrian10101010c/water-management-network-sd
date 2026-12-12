@@ -18,7 +18,8 @@ def iniciarBD():
             token_expiration TEXT,
             symmetric_key TEXT,
             weather_alert INTEGER DEFAULT 0,
-            weather_info TEXT DEFAULT 'Despejado'
+            temp_c REAL,
+            weather_condition TEXT DEFAULT 'Sin datos'
         )
     ''')
 
@@ -319,19 +320,19 @@ def revocarClaveSimetrica(ws_id: str):
         if conn:
             conn.close()
 
-def actualizarClimaEstacion(ws_id: str, alerta: bool, info_clima: str, nueva_ciudad: str = None):
+def actualizarClimaEstacion(ws_id: str, alerta: bool, temp_c: float | None, condition: str, nueva_ciudad: str = None):
     conn = None
     try:
         conn = sqlite3.connect(DB_FILE)
         cursor = conn.cursor()
         if nueva_ciudad:
             cursor.execute('''
-                UPDATE watering_stations SET weather_alert = ?, weather_info = ?, location = ? WHERE id = ?
-            ''', (1 if alerta else 0, info_clima, nueva_ciudad, ws_id))
+                UPDATE watering_stations SET weather_alert = ?, temp_c = ?, weather_condition = ?, location = ? WHERE id = ?
+            ''', (1 if alerta else 0, temp_c, condition, nueva_ciudad, ws_id))
         else:
             cursor.execute('''
-                UPDATE watering_stations SET weather_alert = ?, weather_info = ? WHERE id = ?
-            ''', (1 if alerta else 0, info_clima, ws_id))
+                UPDATE watering_stations SET weather_alert = ?, temp_c = ?, weather_condition = ? WHERE id = ?
+            ''', (1 if alerta else 0, temp_c, condition, ws_id))
         conn.commit()
     except Exception as e:
         print(f"[DATABASE] Error actualizando clima de la estación: {e}")
