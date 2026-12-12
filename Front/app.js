@@ -35,9 +35,11 @@ function render() {
     const weather = ws.weather;
     const climate = weather ? [measure(weather.temp_c, '°C'), weather.condition,
       weather.alert ? 'Alerta' : ''].filter(Boolean).join(' · ') : 'Sin datos';
+    const segText = !ws.registered ? 'No registrada'
+      : (ws.has_key ? 'Token + Clave AES' : (ws.has_token ? 'Token (Sin clave)' : 'Sin credenciales'));
     for (const [label, text] of [
       ['Caudal', measure(ws.flow, 'L/min')], ['Volumen', measure(ws.accumulated_volume, 'L')],
-      ['Operario', ws.operator || '—'], ['Clima', climate]
+      ['Operario', ws.operator || '—'], ['Seguridad', segText], ['Clima', climate]
     ]) {
       const cell = row.insertCell();
       cell.dataset.label = label;
@@ -84,6 +86,19 @@ async function refresh() {
   } finally {
     setTimeout(refresh, 1000);
   }
+  try {
+    const errRes = await fetch('/api/errors');
+    if (errRes.ok) {
+      const errs = await errRes.json();
+      const box = el('sys-errors');
+      if (Array.isArray(errs) && errs.length > 0) {
+        box.hidden = false;
+        box.innerHTML = errs.map(e => `[${e.timestamp}] ${e.message}`).join('<br>');
+      } else {
+        box.hidden = true;
+      }
+    }
+  } catch {}
 }
 
 function updateAmount() {

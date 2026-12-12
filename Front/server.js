@@ -17,7 +17,8 @@ http.createServer(async (req, res) => {
       return;
     }
     const action = path === '/api/action' && req.method === 'POST';
-    if (!action && !(path === '/api/stations' && req.method === 'GET')) {
+    const allowedGet = (path === '/api/stations' || path === '/api/errors') && req.method === 'GET';
+    if (!action && !allowedGet) {
       res.writeHead(404).end();
       return;
     }
