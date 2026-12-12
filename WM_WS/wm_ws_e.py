@@ -3,6 +3,7 @@ import socket
 import time
 import threading
 import protocol
+import crypto_utils
 import json
 from confluent_kafka import Producer, Consumer, KafkaError, KafkaException
 
@@ -22,6 +23,7 @@ class WM_WS_E:
         self.monitor_disponible = False
         self.lock_monitor = threading.RLock()
         self.temporizador_activo = None
+        self.clave_simetrica = None
         
     def iniciar(self):
         self.running = True
@@ -69,7 +71,10 @@ class WM_WS_E:
                     break
                 
                 mensaje = protocol.extraerMensaje(datos)
-                if mensaje == "CHECK_HEALTH":
+                if mensaje and mensaje.startswith("KEY#"):
+                    self.clave_simetrica = mensaje.split("#", 1)[1]
+                    print(f"[ENGINE {self.ws_id}] Clave simétrica recibida del Monitor.")
+                elif mensaje == "CHECK_HEALTH":
                     respuesta = protocol.empaquetarCadena(self.estado)
                     self.client_socket.sendall(respuesta)
                     with self.lock_monitor:
@@ -103,6 +108,17 @@ class WM_WS_E:
                         print("\n[ENGINE] Avería reparada.")
             except EOFError:
                 break
+
+    def publicar_cifrado(self, topic, payload_dict, flush=False):
+        if not self.producer or not self.clave_simetrica:
+            return
+        cifrado = crypto_utils.cifrar_mensaje(json.dumps(payload_dict), self.clave_simetrica)
+        sobre = {"ws_id": self.ws_id, "encrypted_payload": cifrado}
+        self.producer.produce(topic, value=json.dumps(sobre).encode("utf-8"), callback=self.delivery_report)
+        if flush:
+            self.producer.flush()
+        else:
+            self.producer.poll(0)
     
     def consumir_ordenes(self):
         consumer = Consumer({
@@ -124,9 +140,21 @@ class WM_WS_E:
                     elif msg.error():
                         raise KafkaException(msg.error())
                 else:
-                    datos = json.loads(msg.value().decode('utf-8'))
-                    if datos.get("ws_id") != self.ws_id:
+                    sobre = json.loads(msg.value().decode('utf-8'))
+                    if sobre.get("ws_id") != self.ws_id:
                         continue
+                    if "encrypted_payload" in sobre:
+                        if not self.clave_simetrica:
+                            print(f"[ENGINE {self.ws_id}] Orden recibida sin clave simétrica activa.")
+                            continue
+                        texto = crypto_utils.descifrar_mensaje(sobre["encrypted_payload"], self.clave_simetrica)
+                        if texto is None:
+                            print(f"[ENGINE {self.ws_id}] Error al descifrar orden de Central.")
+                            continue
+                        datos = json.loads(texto)
+                    else:
+                        datos = sobre
+
                     orden = datos.get("order")
                     print(f"[ENGINE {self.ws_id}] Orden Kafka recibida: {orden}")
 
@@ -147,11 +175,7 @@ class WM_WS_E:
                                     "operator_id": datos["operator_id"],
                                     "reason": motivo
                                 }
-                                self.producer.produce(
-                                    "wm-requests",
-                                    value=json.dumps(rechazo).encode("utf-8")
-                                )
-                                self.producer.poll(0)
+                                self.publicar_cifrado("wm-requests", rechazo)
                                 continue
 
                             self.is_watering = True
@@ -171,7 +195,6 @@ class WM_WS_E:
 
                     elif orden == "STOP":
                         self.detener_riego()
-                        pass
                     elif orden == "ACTIVATE":
                         print(f"[ENGINE {self.ws_id}] Estación reactivada por Central.")
                     elif orden == "SET_FLOW":
@@ -196,20 +219,14 @@ class WM_WS_E:
             self.is_watering = False
             print(f"[ENGINE {self.ws_id}] Cerrando válvula. Riego detenido (Motivo: {reason}).")
 
-            if self.producer:
-                notificacion = {
-                    "action": "STOP",
-                    "ws_id": self.ws_id,
-                    "operator_id": self.operator,
-                    "accumulated_volume": self.acummulated_volume,
-                    "reason": reason
-                }
-                self.producer.produce(
-                    "wm-requests",
-                    value=json.dumps(notificacion).encode("utf-8"),
-                    callback=self.delivery_report
-                )
-                self.producer.flush()
+            notificacion = {
+                "action": "STOP",
+                "ws_id": self.ws_id,
+                "operator_id": self.operator,
+                "accumulated_volume": self.acummulated_volume,
+                "reason": reason
+            }
+            self.publicar_cifrado("wm-requests", notificacion, flush=True)
 
             self.operator = None
             self.acummulated_volume = 0.0
@@ -231,10 +248,8 @@ class WM_WS_E:
                     "accumulated_volume": round(self.acummulated_volume, 2),
                     "operator_id": self.operator
                 }
-                if self.producer:
-                    self.producer.produce('wm-telemetry', value=json.dumps(telemetria).encode('utf-8'), callback=self.delivery_report)
-                    self.producer.poll(0)
-                    print(f"[TELEMETRIA] Regando... Caudal: {self.flow_minutos}L/min | Acumulado: {telemetria['accumulated_volume']}L")
+                self.publicar_cifrado("wm-telemetry", telemetria)
+                print(f"[TELEMETRIA] Regando... Caudal: {self.flow_minutos}L/min | Acumulado: {telemetria['accumulated_volume']}L")
             time.sleep(1)
         
 

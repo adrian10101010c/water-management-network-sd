@@ -124,8 +124,14 @@ class WM_WS_M:
 
     def manejar_engine(self, client_socket, addr):
         client_socket.settimeout(2.0)
+        clave_enviada = None
         try:
             while self.running:
+                if self.clave_simetrica and self.clave_simetrica != clave_enviada:
+                    client_socket.sendall(protocol.empaquetarCadena(f"KEY#{self.clave_simetrica}"))
+                    clave_enviada = self.clave_simetrica
+                    time.sleep(0.05)
+
                 msg = protocol.empaquetarCadena("CHECK_HEALTH")
                 client_socket.sendall(msg)
 

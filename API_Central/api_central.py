@@ -9,7 +9,7 @@ CENTRAL = os.getenv("CENTRAL_URL", "http://127.0.0.1:8081").rstrip("/")
 
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 
-@app.get("/api/events")
+
 def consultar(recurso, datos=None):
     try:
         respuesta = requests.request(
@@ -49,6 +49,10 @@ def errores():
 
 @app.get("/api/audit")
 def auditoria():
+    return consultar("audit")
+
+@app.get("/api/events")
+def eventos():
     return consultar("audit")
 
 @app.post("/api/action")
