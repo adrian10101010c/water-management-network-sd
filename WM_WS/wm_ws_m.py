@@ -10,6 +10,7 @@ class WM_WS_M:
     def __init__(self, engine_port, central_address, registry_url, ws_id, location):
         self.engine_port = engine_port
         self.central_address = central_address
+        self.registry_url = registry_url.rstrip('/')
         self.ws_id = ws_id
         self.location = location
         self.auth_token = None
@@ -56,13 +57,41 @@ class WM_WS_M:
             self.central_socket.close()
 
     def registrarse_en_registry(self):
-        pass
+        try:
+            resp = requests.post(f"{self.registry_url}/api/registry", json={"ws_id": self.ws_id, "location": self.location}, verify=False, timeout=4)
+            if resp.status_code == 201:
+                data = resp.json()
+                self.auth_token = data.get("auth_token")
+                print(f"[MONITOR] Registro HTTPS exitoso. Token recibido (caduca: {data.get('token_expiration')})")
+            else:
+                print(f"[MONITOR] Error en registro: {resp.text}")
+        except requests.exceptions.RequestException:
+            print("[MONITOR] ERROR: WM_Registry no responde")
 
     def baja_en_registry(self):
-        pass
+        try:
+            resp = requests.delete(f"{self.registry_url}/api/registry/{self.ws_id}", verify=False, timeout=4)
+            if resp.status_code == 200:
+                self.auth_token = None
+                self.symmetric_key = None
+                self.autenticado = False
+                print (f"[MONITOR] Baja completada en WM_Registry")
+            else: 
+                print(f"[MONITOR] Error al dar de baja: {resp.text}")
+        except requests.exceptions.RequestException:
+            print("[MONITOR] ERROR: WM_Registry no responde")
 
     def forzar_reautenticacion_central(self):
-        pass
+        if not self.auth_token:
+            print("[MONITOR] No hay token asignado. Regístrese primero en WM_Registry")
+            return
+        self.autenticado = False
+        if self.central_socket:
+            try:
+                self.central_socket.close()
+            except Exception:
+                pass
+        print("[MONITOR] Reconectando y autenticando con WM_Central...")
     
     def mantener_conexion_central(self):
         ssl_context = ssl.create_default_context()
@@ -184,19 +213,18 @@ class WM_WS_M:
             print(f"[MONITOR] Engine en {addr} desconectado. Notificando LEAK a CENTRAL...")
 
 def main():
-    if len(sys.argv) == 5:
+    if len(sys.argv) == 6:
         engine_port = int(sys.argv[1])
-        central_address = sys.argv[2]
-        ws_id = sys.argv[3]
-
-        central_ip, central_port = central_address.split(":")
+        central_ip, central_port = sys.argv[2].split(":")
         central_address = (central_ip, int(central_port))
-        location = sys.argv[4]
+        registry_url = sys.argv[3]
+        ws_id = sys.argv[4]
+        location = sys.argv[5]
 
-        monitor = WM_WS_M(engine_port, central_address, ws_id, location)
+        monitor = WM_WS_M(engine_port, central_address, registry_url, ws_id, location)
         monitor.iniciar()
     else:
-        print("Uso: python wm_ws_m.py <puerto_engine> <ip:puerto_central> <ws_id> <location>")
+        print("Uso: python wm_ws_m.py <puerto_engine> <ip:puerto_central> <url_registry> <ws_id> <location>")
         sys.exit(1)
 
 if __name__ == "__main__":
