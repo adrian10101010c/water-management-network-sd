@@ -118,6 +118,16 @@ class WM_WS_E:
                         print(f"\n[ENGINE] Clave simétrica {estado_k}")
             except EOFError:
                 break
+
+    def enviar_kafka_cifrado(self, topic: str, payload_dict: dict):
+        clave = self.obtener_clave_activa()
+        if not clave:
+            print(f"[ENGINE {self.ws_id}] No se envía a {topic}: sin clave simétrica")
+            return
+        cifrado = crypto_utils.cifrar_mensaje(json.dumps(payload_dict), clave)
+        sobre = {"ws_id": self.ws_id, "encrypted_payload": cifrado}
+        self.producer.produce(topic, value=json.dumps(sobre).encode('utf-8'))
+        self.producer.poll(0)
     
     def consumir_ordenes(self):
         consumer = Consumer({
@@ -130,20 +140,25 @@ class WM_WS_E:
         try:
             while self.running:
                 msg = consumer.poll(timeout=1.0)
-                if msg is None:
+                if msg is None or msg.error():
                     continue
                 
-                if msg.error():
-                    if msg.error().code() == KafkaError._PARTITION_EOF:
-                        print('End of partition reached {0}/{1}'.format(msg.topic(), msg.partition()))
-                    elif msg.error():
-                        raise KafkaException(msg.error())
                 else:
-                    datos = json.loads(msg.value().decode('utf-8'))
-                    if datos.get("ws_id") != self.ws_id:
+                    sobre = json.loads(msg.value().decode('utf-8'))
+                    if sobre.get("ws_id") != self.ws_id:
                         continue
+
+                    clave = self.obtener_clave_activa()
+                    if not clave or "encrypted_payload" not in sobre:
+                        print(f"[ENGINE {self.ws_id}] ERROR: Mensajes con WM_Central no comprensibles (Sin clave)")
+                        continue
+                    texto = crypto_utils.descifrar_mensaje(sobre["encrypted_payload"], clave)
+                    if texto is None:
+                        print(f"[ENGINE {self.ws_id}] ERROR: Mensajes con WM_Central no comprensibles")
+                        continue
+                    datos = json.loads(texto)
                     orden = datos.get("order")
-                    print(f"[ENGINE {self.ws_id}] Orden Kafka recibida: {orden}")
+                    print(f"[ENGINE {self.ws_id}] Orden descifrada recibida: {orden}")
 
                     if orden == "START":
                         with self.lock_monitor:
@@ -156,17 +171,12 @@ class WM_WS_E:
                                 motivo = "BUSY"
 
                             if motivo:
-                                rechazo = {
+                                self.enviar_kafka_cifrado("wm-requests", {
                                     "action": "START_REJECTED",
                                     "ws_id": self.ws_id,
                                     "operator_id": datos["operator_id"],
                                     "reason": motivo
-                                }
-                                self.producer.produce(
-                                    "wm-requests",
-                                    value=json.dumps(rechazo).encode("utf-8")
-                                )
-                                self.producer.poll(0)
+                                })
                                 continue
 
                             self.is_watering = True
@@ -174,19 +184,15 @@ class WM_WS_E:
                             duracion = datos.get("duration", 60)
                             if datos.get("flow") is not None:
                                 self.flow_minutos = float(datos["flow"])
-
                             print(f"[ENGINE {self.ws_id}] Riego iniciado por {duracion} s.")
-
                             self.temporizador_activo = threading.Thread(
                                 target=self.temporizador_riego,
                                 args=(duracion,),
                                 daemon=True,
                             )
                             self.temporizador_activo.start()
-
                     elif orden == "STOP":
                         self.detener_riego()
-                        pass
                     elif orden == "ACTIVATE":
                         print(f"[ENGINE {self.ws_id}] Estación reactivada por Central.")
                     elif orden == "SET_FLOW":
@@ -210,46 +216,28 @@ class WM_WS_E:
 
             self.is_watering = False
             print(f"[ENGINE {self.ws_id}] Cerrando válvula. Riego detenido (Motivo: {reason}).")
-
-            if self.producer:
-                notificacion = {
-                    "action": "STOP",
-                    "ws_id": self.ws_id,
-                    "operator_id": self.operator,
-                    "accumulated_volume": self.acummulated_volume,
-                    "reason": reason
-                }
-                self.producer.produce(
-                    "wm-requests",
-                    value=json.dumps(notificacion).encode("utf-8"),
-                    callback=self.delivery_report
-                )
-                self.producer.flush()
-
+            self.enviar_kafka_cifrado("wm-requests", {
+                "action": "STOP",
+                "ws_id": self.ws_id,
+                "operator_id": self.operator,
+                "accumulated_volume": self.acummulated_volume,
+                "reason": reason
+            })
             self.operator = None
             self.acummulated_volume = 0.0
-
-    def delivery_report(self, err, msg):
-        if err is not None:
-            print(f"Message delivery failed: {err}")
-        else:
-            print(f"Message delivered to {msg.topic()} [{msg.partition()}]")
 
     def bucle_telemetria(self):
         while self.running:
             if self.is_watering and self.estado == "OK":
                 litros_segundo = self.flow_minutos / 60.0
                 self.acummulated_volume += litros_segundo
-                telemetria = {
+                self.enviar_kafka_cifrado('wm-telemetry', {
                     "ws_id": self.ws_id,
                     "flow": self.flow_minutos,
                     "accumulated_volume": round(self.acummulated_volume, 2),
                     "operator_id": self.operator
-                }
-                if self.producer:
-                    self.producer.produce('wm-telemetry', value=json.dumps(telemetria).encode('utf-8'), callback=self.delivery_report)
-                    self.producer.poll(0)
-                    print(f"[TELEMETRIA] Regando... Caudal: {self.flow_minutos}L/min | Acumulado: {telemetria['accumulated_volume']}L")
+                })
+                print(f"[TELEMETRIA] Regando... Caudal: {self.flow_minutos}L/min | Acumulado: {self.acummulated_volume}L")
             time.sleep(1)
         
 
