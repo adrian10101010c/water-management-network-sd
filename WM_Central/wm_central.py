@@ -235,6 +235,7 @@ class WM_Central:
 
     def manejar_estacion(self, client_socket, addr):
         ws_id = None
+        ip_cliente = addr[0]
         try:
             while self.running:
                 datos = client_socket.recv(1024)
@@ -259,38 +260,73 @@ class WM_Central:
                     trama_respuesta = protocol.empaquetarCadena(respuesta)
                     client_socket.sendall(trama_respuesta)
 
-        except (ConnectionResetError, BrokenPipeError):
+        except (ConnectionResetError, BrokenPipeError, ssl.SSLError):
             print(f"[CENTRAL] Conexión perdida con {addr}.")
         except Exception as e:
             print(f"[CENTRAL] Error con la estación {addr}: {e}")
         finally:
             if ws_id:
                 database.actualizarEstado(ws_id, "DISCONNECTED")
+                database.registrarAuditoria(ws_id, ip_cliente, "WS_DISCONNETED", f"Estación {ws_id} desconectada")
                 print(f"[CENTRAL] Estación {ws_id} marcada como DISCONNECTED en la BD.")
             client_socket.close()
         
-    def procesar_mensaje(self, mensaje):
+    def procesar_mensaje(self, mensaje: str, ip_cliente: str):
         partesMensaje = mensaje.split(protocol.SEP)
         comando = partesMensaje[0]
 
-        if comando == "REG" and len(partesMensaje) >= 3:
+        if comando == "AUTH" and len(partesMensaje) >= 3:
             ws_id = partesMensaje[1]
-            location = partesMensaje[2]
-            respuesta = self.manejar_registro(ws_id, location)
-            return respuesta, ws_id
+            token = partesMensaje[2]
+            valido, motivo = database.validarCredencialesWS(ws_id, token)
+            if not valido:
+                database.registrarAuditoria(ws_id, ip_cliente, "AUTH_FAILED", f"Autenticación denegada para {ws_id}: {motivo}")
+                self.registrar_error_sistema(f"Autenticación fallida de WS {ws_id}: {motivo}")
+                return f"AUTH_DENIED{protocol.SEP}{motivo}", None
+            clave_simetrica = crypto_utils.generar_clave_simetrica()
+            database.guardarClaveSimetrica(ws_id, clave_simetrica)
+            self.limpiar_error_ws(ws_id)
+            database.registrarAuditoria(ws_id, ip_cliente, "AUTH_SUCCESS", f"Estación {ws_id} autenticada. Clave simétrica asignada")
+            print(f"[CENTRAL] Estación '{ws_id}' autenticada. Clave simétrica enviada")
+            return f"AUTH_OK{protocol.SEP}{clave_simetrica}", ws_id
+        
         elif comando == "LEAK" and len(partesMensaje) >= 2:
             ws_id = partesMensaje[1]
             database.actualizarEstado(ws_id, "LEAK")
-            print(f"[CENTRAL] Fuga detectada en la estación {ws_id}. Estado -> LEAK")
+            database.registrarAuditoria(ws_id, ip_cliente, "LEAK_DETECTED", f"Fuga detectada en {ws_id}")
+            self.registrar_error_sistema(f"WS {ws_id} no disponible. Fuga detectada")
             return f"ACK_LEAK{protocol.SEP}{ws_id}", ws_id
+        
         elif comando == "OK" and len(partesMensaje) >= 2:
             ws_id = partesMensaje[1]
-            database.actualizarEstado(ws_id, "AVAILABLE")
-            print(f"[CENTRAL] Avería resuelta en la estación {ws_id}. Estado -> AVAILABLE")
+            estacion = database.obtenerEstacion(ws_id)
+            with self.lock_clima:
+                bloqueada_clima = ws_id in self.bloqueadas_por_clima
+            if estacion and estacion[9] and not bloqueada_clima:
+                database.actualizarEstado(ws_id, "AVAILABLE")
+                self.limpiar_error_ws(ws_id)
+                database.registrarAuditoria(ws_id, ip_cliente, "WS_RECOVERED", f"Avería resuelta en {ws_id}. Estado -> AVAILABLE")
             return f"ACK_OK{protocol.SEP}{ws_id}", ws_id
         else:
-            print(f"[CENTRAL] Comando desconocido o incompleto: {mensaje}")
             return "ERROR#COMANDO_DESCONOCIDO", None
+
+    def descifrar_de_ws(self, sobre_kafka: dict) -> dict | None:
+        ws_id = sobre_kafka.get("ws_id")
+        payload_cifrado = sobre_kafka.get("encrypted_payload")
+        if not ws_id or not payload_cifrado:
+            return None
+        clave = database.obtenerClaveSimetrica(ws_id)
+        if not clave:
+            self.registrar_error_sistema(f"WS {ws_id} no disponible. WS fuera de servicio (Sin clave activa)")
+            return None
+        texto = crypto_utils.descifrar_mensaje(payload_cifrado, clave)
+        if texto is None:
+            msg_error = f"Imposible conectar con WS {ws_id}. Mensajes no comprensibles"
+            self.registrar_error_sistema(msg_error)
+            database.registrarAuditoria(ws_id, "KAFKA", "DECRYPT_ERROR", msg_error)
+            return None
+        self.limpiar_error_ws(ws_id)
+        return json.loads(texto)
 
     def configurar_productor(self):
         try:
