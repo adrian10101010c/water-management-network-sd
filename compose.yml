@@ -8,7 +8,7 @@ services:
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://broker:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://broker:29092,PLAINTEXT_HOST://${PUBLIC_IP:-localhost}:9092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
@@ -21,6 +21,7 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
       CLUSTER_ID: "gTBb85_WRXu6oQgq-brTQw"
+    restart: unless-stopped
 
   central:
       build:
@@ -31,8 +32,56 @@ services:
         - broker
       ports:
         - "5000:5000"
-        - "8080:8080"
+      volumes:
+        - wm_db_data:/app/data
       environment:
         SOCKET_PORT: 5000
         BROKER_ADDRESS: "broker:29092"
+        DB_FILE: "/app/data/water_management.db"
+      stdin_open: true
+      tty: true
       restart: unless-stopped
+  
+  api_central:
+    build:
+        context: ./API_Central
+        dockerfile: Dockerfile
+    container_name: api_central
+    depends_on:
+      - central
+    ports:
+      - "8080:8080"
+    environment:
+      CENTRAL_URL: "http://central:8081"
+      API_PORT: 8080
+    restart: unless-stopped
+
+  registry:
+    build:
+      context: ./WM_Registry
+      dockerfile: Dockerfile
+    container_name: wm_registry
+    ports:
+      - "5001:5001"
+    volumes:
+      - wm_db_data:/app/data
+    environment:
+      DB_FILE: "/app/data/water_management.db"
+    restart: unless-stopped
+
+  front:
+    build:
+      context: ./Front
+      dockerfile: Dockerfile
+    container_name: wm_front
+    depends_on:
+      - api_central
+    ports:
+      - "3000:3000"
+    environment:
+      API_CENTRAL_URL: "http://api_central:8080"
+      PORT: 3000
+    restart: unless-stopped
+
+volumes:
+  wm_db_data:

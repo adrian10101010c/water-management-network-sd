@@ -8,8 +8,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir confluent-kafka flask
+RUN pip install --no-cache-dir confluent-kafka requests cryptography
 
 COPY . .
+
+ENV PYTHONUNBUFFERED=1
 
 ENTRYPOINT ["python"]
