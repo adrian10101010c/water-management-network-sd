@@ -3,6 +3,9 @@ import socket
 import time
 import threading
 import protocol
+import ssl
+import requests
+from pathlib import Path
 
 class WM_WS_M:
     def __init__(self, engine_port, central_address, ws_id, location):
@@ -13,7 +16,10 @@ class WM_WS_M:
         self.central_socket = None
         self.running = False
         self.server_socket = None
-        self.estado_anterior = "KO"      
+        self.estado_anterior = None
+        self.token = None
+        self.clave_simetrica = None
+        self.certificado = Path(__file__).resolve().parents[1] / "WM_Central" / "cert.pem"
     
 
     def iniciar(self):
@@ -36,17 +42,34 @@ class WM_WS_M:
     def mantener_conexion_central(self):
         while self.running:
             try:
-                with socket.create_connection(self.central_address, timeout=3) as sock:
+                contexto = ssl.create_default_context(cafile=str(self.certificado))
+                if self.token is None:
+                    alta = requests.post(
+                        "https://127.0.0.1:5001/api/registry",
+                        json={"ws_id": self.ws_id, "location": self.location},
+                        verify=str(self.certificado), timeout=5
+                    )
+                    alta.raise_for_status()
+                    self.token = alta.json()["auth_token"]
+
+                with socket.create_connection(self.central_address, timeout=3) as raw, \
+                        contexto.wrap_socket(raw, server_hostname=self.central_address[0]) as sock:
                     self.central_socket = sock
-                    if not self.enviar_a_central(f"REG#{self.ws_id}#{self.location}"):
-                        raise ConnectionError("Registro sin confirmar")
-                    print(f"[MONITOR] Registrado en CENTRAL {self.central_address}")
+                    respuesta = self.enviar_a_central(f"AUTH#{self.ws_id}#{self.token}")
+                    if respuesta.startswith("AUTH_DENIED"):
+                        self.token = None
+                        raise ConnectionError("Central ha rechazado el token")
+                    prefijo, _, clave = respuesta.partition("#")
+                    if prefijo != "AUTH_OK" or not clave:
+                        raise ConnectionError("Autenticación sin confirmar")
+                    self.clave_simetrica = clave
+                    print(f"[MONITOR] {self.ws_id} autenticada en Central")
                     ultimo = None
                     while self.running:
                         estado = self.estado_anterior
-                        if estado != ultimo:
+                        if estado is not None and estado != ultimo:
                             comando = "OK" if estado == "OK" else "LEAK"
-                            if not self.enviar_a_central(f"{comando}#{self.ws_id}"):
+                            if self.enviar_a_central(f"{comando}#{self.ws_id}") != f"ACK_{comando}#{self.ws_id}":
                                 raise ConnectionError("Estado sin confirmar")
                             ultimo = estado
                         sock.settimeout(0.5)
@@ -59,39 +82,30 @@ class WM_WS_M:
                         if not datos:
                             raise ConnectionError("Central ha cerrado la conexión")
                         raise ConnectionError("Respuesta inesperada de Central")
-            except OSError as error:
+            except (OSError, ValueError, KeyError) as error:
                 if self.running:
                     print(f"[MONITOR] Sin conexión con Central: {error}. ")
                     time.sleep(1)
             finally:
                 self.central_socket = None
+                self.clave_simetrica = None
 
-    def enviar_a_central(self, msg: str) -> bool:
-        try:
-            trama = protocol.empaquetarCadena(msg)
-            self.central_socket.sendall(trama)
-
-            datos = self.central_socket.recv(1024)
-            if not datos or datos[0:1] == protocol.NACK:
-                print("[MONITOR] CENTRAL rechazó el mensaje.")
-                return False
-
-            if datos.startswith(protocol.ACK):
-                datos = datos[1:]
-
-            if len(datos) > 0:
-                respuesta = protocol.extraerMensaje(datos)
-                print(f"[MONITOR] Respuesta de CENTRAL: {respuesta}")
-            else:
-                datos_trama = self.central_socket.recv(1024)
-                respuesta = protocol.extraerMensaje(datos_trama)
-                print(f"[MONITOR] Respuesta de CENTRAL: {respuesta}")
-
-            return True
-
-        except Exception as e:
-            print(f"[MONITOR] Error comunicando con CENTRAL: {e}")
-            return False
+    def enviar_a_central(self, msg):
+        sock = self.central_socket
+        sock.sendall(protocol.empaquetarCadena(msg))
+        if sock.recv(1) != protocol.ACK:
+            raise ConnectionError("Central no confirmó la recepción")
+        datos = bytearray()
+        while len(datos) < 8192:
+            fragmento = sock.recv(1024)
+            if not fragmento:
+                raise ConnectionError("Central cerró la conexión")
+            datos.extend(fragmento)
+            if len(datos) >= 4 and datos[-2:-1] == protocol.ETX:
+                respuesta = protocol.extraerMensaje(bytes(datos))
+                if respuesta is not None:
+                    return respuesta
+        raise ConnectionError("Respuesta de Central inválida")
 
     def escuchar_sockets_engine(self):
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

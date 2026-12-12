@@ -19,7 +19,7 @@ def iniciarBD():
             symmetric_key TEXT,
             weather_alert INTEGER DEFAULT 0,
             temp_c REAL,
-            weather_condition TEXT DEFAULT 'Sin datos',
+            weather_condition TEXT DEFAULT 'Sin datos'
         )
     ''')
 
