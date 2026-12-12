@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 const api = new URL(process.env.API_CENTRAL_URL || 'http://localhost:8080');
 const files = new Map([
   ['/', ['index.html', 'text/html']],
+  ['/style.css', ['style.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']]
 ]);
 
@@ -17,7 +18,11 @@ http.createServer(async (req, res) => {
       return;
     }
     const action = path === '/api/action' && req.method === 'POST';
-    if (!action && !(path === '/api/stations' && req.method === 'GET')) {
+    if (!action && !([
+    '/api/stations',
+    '/api/operators',
+    '/api/events'
+    ].includes(path) && req.method === 'GET')) {
       res.writeHead(404).end();
       return;
     }
