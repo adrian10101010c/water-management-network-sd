@@ -2,7 +2,7 @@ import sys
 import os
 import secrets
 from flask import Flask, request, jsonify
-from WM_Central import database
+import database
 app = Flask(__name__)
 
 @app.route('/api/registry', methods=['POST', 'PUT'])

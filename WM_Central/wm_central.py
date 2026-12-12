@@ -19,7 +19,7 @@ app = Flask(__name__)
 
 @app.route('/internal/action', methods=['POST'])
 def handle_action():
-    datos = request.json(silent=True) or {}
+    datos = request.get_json(silent=True) or {}
     ws_id = datos.get("ws_id")
     action = datos.get("action")
     ip_origen = request.remote_addr
@@ -252,7 +252,7 @@ class WM_Central:
                 client_socket.sendall(protocol.ACK)
                 print(f"[CENTRAL] Mensaje recibido de {addr}: {mensaje}")
 
-                respuesta, id_detectado = self.procesar_mensaje(mensaje)
+                respuesta, id_detectado = self.procesar_mensaje(mensaje, ip_cliente)
                 if id_detectado:
                     ws_id = id_detectado
 

@@ -128,15 +128,15 @@ class WM_WS_M:
                         if not resp_estado:
                             raise ConnectionError("Estado sin confirmar")
                         ultimo = estado
-                        sock.settimeout(0.5)
-                        try:
-                            datos = sock.recv(1)
-                            if not datos:
-                                raise ConnectionError("Central cerró conexión")
-                        except socket.timeout:
-                            continue
-                        finally:
-                            sock.settimeout(4)
+                    sock.settimeout(0.5)
+                    try:
+                        datos = sock.recv(1)
+                        if not datos:
+                            raise ConnectionError("Central cerró conexión")
+                    except socket.timeout:
+                        continue
+                    finally:
+                        sock.settimeout(4)
             except OSError:
                 if self.running:
                     print("[MONITOR] ERROR: Imposible conectar con WM_Central")

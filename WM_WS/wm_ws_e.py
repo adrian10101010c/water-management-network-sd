@@ -237,7 +237,7 @@ class WM_WS_E:
                     "accumulated_volume": round(self.acummulated_volume, 2),
                     "operator_id": self.operator
                 })
-                print(f"[TELEMETRIA] Regando... Caudal: {self.flow_minutos}L/min | Acumulado: {self.acummulated_volume}L")
+                print(f"[TELEMETRIA] Regando... Caudal: {self.flow_minutos}L/min | Acumulado: {round(self.acummulated_volume, 2)}L")
             time.sleep(1)
         
 

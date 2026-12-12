@@ -1,6 +1,7 @@
+import os
 import sqlite3
 from datetime import datetime, timedelta
-DB_FILE="water_management.db"
+DB_FILE = os.getenv("DB_FILE", "water_management.db")
 
 def iniciarBD():
     conn = sqlite3.connect(DB_FILE)
@@ -19,7 +20,7 @@ def iniciarBD():
             symmetric_key TEXT,
             weather_alert INTEGER DEFAULT 0,
             temp_c REAL,
-            weather_condition TEXT DEFAULT 'Sin datos',
+            weather_condition TEXT DEFAULT 'Sin datos'
         )
     ''')
 
@@ -312,6 +313,7 @@ def revocarClaveSimetrica(ws_id: str):
             UPDATE watering_stations SET symmetric_key = NULL, status = 'OUT_OF_SERVICE', flow = 0.0, operator = NULL WHERE id = ?
         ''', (ws_id,))
         filas = cursor.rowcount
+        conn.commit()
         return filas > 0
     except Exception as e:
         print(f"[DATABASE] Error revocando clave simétrica: {e}")
