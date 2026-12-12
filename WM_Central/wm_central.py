@@ -70,7 +70,9 @@ def get_operators():
     for ws in database.obtenerEstaciones():
         if ws[5]:
             operarios.append({
+                "id": ws[5],
                 "operator_id": ws[5],
+                "status": "WATERING",
                 "ws_id": ws[0],
                 "location": ws[1],
                 "flow": ws[3]
@@ -122,7 +124,7 @@ def get_errors():
 def get_audit():
     logs = database.obtenerAuditoria(50)
     return jsonify([
-        {"id": l[0], "timestamp": l[1], "actor": l[2], "ip": l[3], "event": l[4], "description": l[5]} for l in logs
+        {"id": l[0], "timestamp": l[1], "actor": l[2], "ip": l[3], "event_type": l[4], "description": l[5]} for l in logs
     ])
 
 def iniciar_http_interno(puerto=8081):
