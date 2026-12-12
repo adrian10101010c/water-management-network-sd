@@ -4,6 +4,7 @@ import time
 import threading
 import protocol
 import json
+import crypto_utils
 from confluent_kafka import Producer, Consumer, KafkaError, KafkaException
 
 class WM_WS_E:
@@ -22,12 +23,13 @@ class WM_WS_E:
         self.monitor_disponible = False
         self.lock_monitor = threading.RLock()
         self.temporizador_activo = None
-        
+        self.symmetric_key = None
+        self.key_corrupted = False
+
     def iniciar(self):
         self.running = True
         try:
             self.producer = Producer({'bootstrap.servers': self.broker_address})
-            print(f"[ENGINE {self.ws_id}] Productor Kafka conectado a {self.broker_address}")
         except Exception as e:
             print(f"[ENGINE {self.ws_id}] Error conectando Productor Kafka: {e}")
             sys.exit(1)
@@ -35,19 +37,15 @@ class WM_WS_E:
         threading.Thread(target=self.capturar_teclado, daemon=True).start()
         threading.Thread(target=self.consumir_ordenes, daemon=True).start()
         threading.Thread(target=self.bucle_telemetria, daemon=True).start()
-        print(f"[ENGINE {self.ws_id}] Iniciado. Escribe L para alternar OK/KO")
+        print(f"[ENGINE {self.ws_id}] Iniciado. Escribe L para alternar OK/KO o escribe K para alterar/restaurar clave simétrica")
         while self.running:
             try:
                 if self.conectar_monitor():
-                    print(f"[ENGINE {self.ws_id}] Conectado al Monitor. Esperando chequeos de salud...")
                     self.escuchar_monitor()
                 else:
                     time.sleep(2)
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, Exception):
                 print("[ENGINE] Apagando engine...")
-                self.running = False
-            except Exception as e:
-                print(f"[ENGINE] Se ha producido un error: {e}")
                 self.running = False
         
     def conectar_monitor(self):
@@ -65,28 +63,38 @@ class WM_WS_E:
             while self.running:
                 datos = self.client_socket.recv(1024)
                 if not datos:
-                    print("[ENGINE] El Monitor ha cerrado la conexión.")
                     break
                 
-                mensaje = protocol.extraerMensaje(datos)
-                if mensaje == "CHECK_HEALTH":
-                    respuesta = protocol.empaquetarCadena(self.estado)
-                    self.client_socket.sendall(respuesta)
-                    with self.lock_monitor:
-                        self.monitor_disponible = True
-        except (ConnectionResetError, BrokenPipeError):
+                tramas = datos.split(protocol.STX)
+                for t in tramas:
+                    if not t:
+                        continue
+                    mensaje = protocol.extraerMensaje(protocol.STX + t)
+                    if mensaje == "CHECK_HEALTH":
+                        respuesta = protocol.empaquetarCadena(self.estado)
+                        self.client_socket.sendall(respuesta)
+                        with self.lock_monitor:
+                            self.monitor_disponible = True
+                    elif mensaje and mensaje.startswith("SET_KEY#"):
+                        self.symmetric_key = mensaje.split("#", 1)[1]
+                        self.key_corrupted = False
+                        print(f"[ENGINE {self.ws_id}] Clave simétrica recibida y activada")
+        except (ConnectionResetError, BrokenPipeError, Exception):
             print("[ENGINE] Conexión perdida con el Monitor.")
-        except Exception as e:
-            if self.running:
-                print(f"[ENGINE] Error comunicando con Monitor: {e}")
         finally:
             with self.lock_monitor:
                 self.monitor_disponible = False
                 self.detener_riego(reason="DISCONNECTED")
-           
             if self.client_socket:
                 self.client_socket.close()
             self.client_socket = None
+
+    def obtener_clave_activa(self) -> str | None:
+        if not self.symmetric_key:
+            return None
+        if self.key_corrupted:
+            return crypto_utils.generar_clave_simetrica() #incorrecta para central
+        return self.symmetric_key
 
     def capturar_teclado(self):
         while self.running:
@@ -101,6 +109,13 @@ class WM_WS_E:
                     else:
                         self.estado = "OK"
                         print("\n[ENGINE] Avería reparada.")
+                elif entrada == "K":
+                    if not self.symmetric_key:
+                        print("\n[ENGINE] No existe clave simétrica asignada")
+                    else:
+                        self.key_corrupted = not self.key_corrupted
+                        estado_k = "CORRUPTA (Simulando fallo)" if self.key_corrupted else "RESTAURADA (Correcta)"
+                        print(f"\n[ENGINE] Clave simétrica {estado_k}")
             except EOFError:
                 break
     
