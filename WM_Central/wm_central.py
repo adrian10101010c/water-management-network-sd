@@ -361,7 +361,14 @@ class WM_Central:
                     elif msg.error():
                         raise KafkaException(msg.error())
                 else:
-                    datos = json.loads(msg.value().decode('utf-8'))
+                    raw_data = json.loads(msg.value().decode('utf-8'))
+                    if "encrypted_payload" in raw_data:
+                        datos = self.descifrar_de_ws(raw_data)
+                        if datos is None:
+                            continue
+                    else:
+                        datos = raw_data
+                    
                     accion = datos.get("action", "REQUEST")
                     ws_id = datos.get("ws_id")
                     operator_id = datos.get("operator_id")
@@ -369,7 +376,7 @@ class WM_Central:
                     if accion == "REQUEST":
                         duracion = datos.get("duration", 60)
                         caudal = datos.get("flow", 10.0)
-                        print(f"\n[CENTRAL] Petición recibida: {operator_id} -> {ws_id} ({duracion}s, {caudal} L/min)")
+                        database.registrarAuditoria(operator_id, "KAFKA_FO", "WATER_REQUEST", f"Operario {operator_id} solicita riego en {ws_id} ({duracion}s, {caudal}L/min)")
                         self.manejar_peticion_riego(operator_id, ws_id, duracion, caudal)
                     elif accion == "LIST":
                         estacionesBD = database.obtenerEstaciones()
@@ -378,11 +385,10 @@ class WM_Central:
                         if self.producer:
                             self.producer.produce('wm-responses', value=json.dumps(resumen).encode('utf-8'), callback=self.delivery_report)
                             self.producer.poll(0)
-                            print(f"\n[CENTRAL] Listado de estaciones enviado a {operator_id}")
                     elif accion == "START_REJECTED":
                         motivo = datos["reason"]
                         database.registrarRechazoInicio(ws_id, operator_id, motivo)
-
+                        database.registrarAuditoria(ws_id, "KAFKA_WS", "START_REJECTED", f"Estación {ws_id} rechazó riego: {motivo}")
                         motivos = {
                             "DISCONNECTED": "Monitor desconectado",
                             "LEAK": "avería en la estación",
@@ -427,13 +433,12 @@ class WM_Central:
 
                                     
                             database.finalizarRiegoEstacion(ws_id, status=estado)
-
                             if reason == "LEAK":
                                 msg_fo = f"Riego interrumpido por fuga. Volumen: {volumen:.2f} L."
                             else:
                                 msg_fo = f"Riego completado. Volumen: {volumen:.2f} L."
 
-                        print(f"[CENTRAL] {msg_fo}")
+                            database.registrarAuditoria(ws_id, "KAFKA_WS", "WATER_STOP", msg_fo)
 
                         resumen = {
                             "operator_id": operator_id,
@@ -458,28 +463,24 @@ class WM_Central:
         try:
             while self.running:
                 msg = consumer.poll(timeout=1.0)
-                if msg is None:
+                if msg is None or msg.error():
                     continue
-                if msg.error():
-                    if msg.error().code() == KafkaError._PARTITION_EOF:
-                        # End of partition reached
-                        print('End of partition reached {0}/{1}'.format(msg.topic(), msg.partition()))
-                    elif msg.error():
-                        raise KafkaException(msg.error())
                 else:
-                    datos = json.loads(msg.value().decode('utf-8'))
+                    raw_data = json.loads(msg.value().decode('utf-8'))
+                    datos = self.descifrar_de_ws(raw_data)
+                    if datos is None:
+                        continue
+
                     ws_id = datos.get("ws_id")
                     flow = datos.get("flow")
                     accumulated_volume = datos.get("accumulated_volume")
                     operator_id = datos.get("operator_id")
                     database.actualizarTelemetria(ws_id, flow, accumulated_volume, operator_id)
+                    if self.producer:
+                        self.producer.produce('wm-telemetry-fo', value=json.dumps(datos).encode('utf-8'))
+                        self.producer.poll(0)
         finally:
             consumer.close()
-
-    def manejar_registro(self, ws_id: str, location: str):
-        database.registrarEstacion(ws_id, location)
-        print(f"[CENTRAL] Estación '{ws_id}' ({location}) registrada y disponible.")
-        return f"REG_OK{protocol.SEP}{ws_id}"
 
     def manejar_peticion_riego(self, operator_id: str, ws_id: str, duracion: int, caudal: float = 10.0):
         estacion = database.obtenerEstacion(ws_id)
@@ -487,6 +488,8 @@ class WM_Central:
         if not estacion:
             motivo = f"Estación {ws_id} no encontrada."
             respuesta_fo["msg"] = motivo
+        elif not estacion[6] or not estacion[9]:
+            respuesta_fo["msg"] = f"Estación {ws_id} no registrada o sin clave de seguridad activa"
         else:
             estado_actual = estacion[2]    
             if estado_actual != "AVAILABLE":
@@ -499,19 +502,26 @@ class WM_Central:
                 respuesta_fo["msg"] = motivo
                 self.enviar_orden_a_estacion(ws_id, "START", duration=duracion, operator_id=operator_id, flow=caudal)
 
-        print(f"[CENTRAL -> FO] Respuesta a {operator_id}: {respuesta_fo['status']} - {respuesta_fo['msg']}")
-
         if self.producer:
             self.producer.produce('wm-responses', value=json.dumps(respuesta_fo).encode('utf-8'), callback=self.delivery_report)
             self.producer.poll(0)
 
     def enviar_orden_a_estacion(self, ws_id: str, orden: str, **kafkaargs):
-        orden = {"ws_id": ws_id, "order": orden}
-        orden.update(kafkaargs)
+        clave = database.obtenerClaveSimetrica(ws_id)
+        if not clave:
+            print(f"[CENTRAL] No se puede enviar orden {orden} a {ws_id}: sin clave simétrica activa")
+            return
+        
+        payload = {"ws_id": ws_id, "order": orden}
+        payload.update(kafkaargs)
+        cifrado = crypto_utils.cifrar_mensaje(json.dumps(payload), clave)
+        sobre = {
+            "ws_id": ws_id,
+            "encrypted_payload": cifrado
+        }
         if self.producer:
-            self.producer.produce('wm-orders', value=json.dumps(orden).encode('utf-8'), callback=self.delivery_report)
+            self.producer.produce('wm-orders', value=json.dumps(sobre).encode('utf-8'), callback=self.delivery_report)
             self.producer.poll(0)
-            print(f"[CENTRAL -> KAFKA] Orden enviada a {ws_id}: {orden}")
 
     def forzar_inicio_riego(self, ws_id: str, operator_id: str, duracion: int = 60, caudal: float = 10.0):
         print(f"[CENTRAL] Orden administrativa: Forzar inicio de riego en {ws_id}")
