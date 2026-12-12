@@ -9,7 +9,7 @@ import database
 import protocol
 import crypto_utils
 from confluent_kafka import Producer, Consumer, KafkaException, KafkaError
-from flask import Flask, render_template, jsonify, request
+from flask import Flask, jsonify, request
 import logging
 
 central_instance = None
@@ -19,15 +19,14 @@ app = Flask(__name__)
 
 @app.route('/internal/action', methods=['POST'])
 def handle_action():
-    datos = request.json
+    datos = request.json(silent=True) or {}
     ws_id = datos.get("ws_id")
     action = datos.get("action")
+    ip_origen = request.remote_addr
     if action == "START":
         duracion = int(datos.get("duration", 60))
         central_instance.forzar_inicio_riego(ws_id, "WEB_ADMIN", duracion)
         msg = f"Riego iniciado en {ws_id} por {duracion} segundos."
-
-    
     elif action == "STOP":
         central_instance.forzar_bloqueo_estacion(ws_id)
         msg = f"Riego detenido y estación {ws_id} bloqueada."
@@ -38,6 +37,8 @@ def handle_action():
         flowNuevo = float(datos.get("flow", 10.0))
         central_instance.enviar_orden_a_estacion(ws_id, "SET_FLOW", flow=flowNuevo)
         msg = f"Orden enviada: Caudal ajustado en {ws_id} a {flowNuevo} L/min."
+    elif action == "REVOKE_KEY":
+        msg = central_instance.revocar_clave_estacion(ws_id, ip_origen)
     else:
         return jsonify({"msg": "Acción desconocida"}), 400
     return jsonify({"msg": msg})
@@ -62,10 +63,22 @@ def get_stations():
         })
     return jsonify(estaciones)
 
+@app.route('/internal/operators', methods=['GET'])
+def get_operators():
+    operarios = []
+    for ws in database.obtenerEstaciones():
+        if ws[5]:
+            operarios.append({
+                "operator_id": ws[5],
+                "ws_id": ws[0],
+                "location": ws[1],
+                "flow": ws[3]
+            })
+    return jsonify(operarios)
+
 @app.route('/internal/irrigations', methods=['GET'])
 def get_irrigations():
     riegos = []
-
     for ws in database.obtenerEstaciones():
         if ws[2] == "WATERING":
             riegos.append({
@@ -91,13 +104,25 @@ def post_weather_alert():
 
     city = datos.get("city", "")
     temp_c = float(datos.get("temp_c", 20.0))
-    condition = datos.get("condition", "Clear")
+    condition = datos.get("condition", "Despejado")
     alert = bool(datos.get("alert", False))
+    ip_origen = request.remote_addr
 
-    ok, msg = central_instance.procesar_clima_estacion(ws_id, city, temp_c, condition, alert)
+    ok, msg = central_instance.procesar_clima_estacion(ws_id, city, temp_c, condition, alert, ip_origen)
     if not ok:
         return jsonify({"msg": msg}), 404
     return jsonify({"msg": msg}), 200
+
+@app.route('/internal/errors', methods=['GET'])
+def get_errors():
+    return jsonify(central_instance.errores_activos)
+
+@app.route('/internal/audit', methods=['GET'])
+def get_audit():
+    logs = database.obtenerAuditoria(50)
+    return jsonify([
+        {"id": l[0], "timestamp": l[1], "actor": l[2], "ip": l[3], "event": l[4], "description": l[5]} for l in logs
+    ])
 
 def iniciar_http_interno(puerto=8081):
     app.run(host='0.0.0.0', port=puerto, debug=False, use_reloader=False)
