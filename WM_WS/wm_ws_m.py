@@ -133,7 +133,12 @@ class WM_WS_M:
                 return None
 
     def enviar_clave_a_engine(self):
-        pass
+        if self.engine_socket and self.symmetric_key:
+            try:
+                trama = protocol.empaquetarCadena(f"SET_KEY#{self.symmetric_key}")
+                self.engine_socket.sendall(trama)
+            except Exception as e:
+                print(f"[MONITOR] Error enviando clave al Engine: {e}")
 
     def escuchar_sockets_engine(self):
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -144,11 +149,13 @@ class WM_WS_M:
         while self.running:
             try:
                 client_socket, addr = self.server_socket.accept()
+                self.engine_socket = client_socket
                 print(f"[MONITOR] Engine conectado desde {addr}")
+                if self.symmetric_key:
+                    self.enviar_clave_a_engine()
                 self.manejar_engine(client_socket, addr)
-            except Exception as e:
-                if self.running:
-                    print(f"[MONITOR] Error al aceptar conexión: {e}")
+            except Exception:
+                pass
 
     def manejar_engine(self, client_socket, addr):
         client_socket.settimeout(2.0)
@@ -156,41 +163,23 @@ class WM_WS_M:
             while self.running:
                 msg = protocol.empaquetarCadena("CHECK_HEALTH")
                 client_socket.sendall(msg)
-
                 try:
                     datos = client_socket.recv(1024)
                 except socket.timeout:
                     continue
 
                 if not datos:
-                    print(f"[MONITOR] El engine {addr} se ha desconectado.")
                     break
 
                 respuesta = protocol.extraerMensaje(datos)
-                if respuesta is None:
-                    client_socket.sendall(protocol.NACK)
-                    continue
-
-              
-                if respuesta == "OK" and self.estado_anterior != "OK":
-                    print(f"[MONITOR] Engine en {addr} funcionando correctamente (OK). Notificando AVAILABLE a CENTRAL...")
-                    self.estado_anterior = "OK"
-                    
-
-                
-                elif respuesta == "KO" and self.estado_anterior != "KO":
-                    print(f"[MONITOR] Avería (KO) detectada en {addr}. Notificando LEAK a CENTRAL...")
-                    self.estado_anterior = "KO"
-
+                if respuesta in ("OK", "KO"):
+                    self.estado_anterior = respuesta
                 time.sleep(1)
-
-        except ConnectionResetError:
-            print(f"[MONITOR] Conexión perdida con {addr}.")
-        except Exception as e:
-            print(f"[MONITOR] Error con el engine {addr}: {e}")
+        except Exception:
+            pass
         finally:
             client_socket.close()
-            
+            self.engine_socket = None
             self.estado_anterior = "KO"
             print(f"[MONITOR] Engine en {addr} desconectado. Notificando LEAK a CENTRAL...")
 
