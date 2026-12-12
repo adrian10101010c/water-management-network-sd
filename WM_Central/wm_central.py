@@ -140,42 +140,97 @@ class WM_Central:
         self.bloqueo_climatico_pendiente = set() 
         self.bloqueadas_por_clima = set()        
         self.clima_estaciones = {}
+        self.errores_activos = []
+
+    def registrar_error_sistema(self, mensaje_error: str):
+        print(f"[ALERTA SISTEMA] {mensaje_error}")
+        entrada = {"timestamp": time.strftime("%H:%M:%S"), "message": mensaje_error}
+        if not any(e["message"] == mensaje_error for e in self.errores_activos):
+            self.errores_activos.insert(0, entrada)
+            self.errores_activos = self.errores_activos[:20]
+
+    def limpiar_error_ws(self, ws_id: str):
+        self.errores_activos = [e for e in self.errores_activos if f"WS {ws_id}" not in e["message"]]
 
     def iniciar(self):
         self.running = True
         database.iniciarBD()
+        database.registrarAuditoria("CENTRAL", "127.0.0.1", "SYSTEM_START", "Servidor WM_Central iniciado.")
         print(f"[CENTRAL] Base de datos inicializada")
         self.configurar_productor()
         threading.Thread(target=self.escuchar_sockets, daemon=True).start()
         threading.Thread(target=self.consumir_peticiones, daemon=True).start()
         threading.Thread(target=self.consumir_telemetria, daemon=True).start()
         threading.Thread(target=iniciar_http_interno, daemon=True).start()
-        print("[CENTRAL] Panel web de monitorización activo en http://localhost:3000/")
-        try:
-            while self.running:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            print("[CENTRAL] Apagando servidor central...")
-            self.running = False
-        finally:
-            if self.server_socket:
-                self.server_socket.close()
-            if self.producer:
-                self.producer.flush()
+        print("[CENTRAL] API interna activa en http://0.0.0.0:8081")
+        self.menu_administracion()
+    def menu_administracion(self):
+        time.sleep(1)
+        while self.running:
+            try:
+                print("\n--- MENÚ CENTRAL (Seguridad y Control) ---")
+                print("1. Listar estaciones y estado de seguridad")
+                print("2. Revocar / Restaurar clave simétrica de una WS")
+                print("3. Ver últimos eventos de auditoría")
+                print("4. Salir")
+                op = input("Selecciona opción: ").strip()
+                if op == "1":
+                    for ws in database.obtenerEstaciones():
+                        clave_st = "ACTIVA" if ws[8] else "SIN CLAVE"
+                        print(f" - {ws[0]} | Ciudad: {ws[1]} | Estado: {ws[2]} | Reg: {bool(ws[6])} | Clave: {clave_st}")
+                elif op == "2":
+                    ws_id = input("Introduce el ID de la WS a revocar (ej. WS-01): ").strip()
+                    print(self.revocar_clave_estacion(ws_id, "CONSOLA_CENTRAL"))
+                elif op == "3":
+                    for l in database.obtenerAuditoria(10):
+                        print(f"[{l[1]}] ({l[2]} @ {l[3]}) {l[4]}: {l[5]}")
+                elif op == "4":
+                    self.running = False
+            except (EOFError, KeyboardInterrupt):
+                print("[CENTRAL] Apagando servidor central...")
+                self.running = False
+        if self.server_socket:
+            self.server_socket.close()
+        if self.producer:
+            self.producer.flush()
 
+    def revocar_clave_estacion(self, ws_id: str, origen: str):
+        exito = database.revocarClaveSimetrica(ws_id)
+        if exito:
+            self.enviar_orden_a_estacion(ws_id, "STOP")
+            database.registrarAuditoria(ws_id, origen, "KEY_REVOKED", f"Clave simétrica revocada para {ws_id}. Estación fuera de servicio")
+            self.registrar_error_sistema(f"WS {ws_id} no disponible. WS fuera de servicio (Clave revocada)")
+            return f"Clave de {ws_id} revocada. Estación marcada como OUT_OF_SERVICE"
+        return f"No se encontró la estación {ws_id}"
+    
     def escuchar_sockets(self):
-        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server_socket.bind(('', self.socket_port))
-        self.server_socket.listen(20)
-        print(f"[CENTRAL] Escuchando conexiones en el puerto {self.socket_port}...")
+        raw_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raw_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        raw_socket.bind(('', self.socket_port))
+        raw_socket.listen(20)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        if os.path.exists("cert.pem") and os.path.exists("key.pem"):
+            context.load_cert_chain(certfile="cert.pem", keyfile="key.pem")
+            print(f"[CENTRAL] Escuchando conexiones SSL seguras en el puerto {self.socket_port}...")
+        else:    
+            print(f"[CENTRAL] ADVERTENCIA: Sin certificados SSL. Escuchando en claro en el puerto {self.socket_port}...")
+            context = None
+        self.server_socket = raw_socket
         while self.running:
             try:
                 client_socket, addr = self.server_socket.accept()
-                print(f"[CENTRAL] Conexión entrante desde {addr}")
+                if context:
+                    try:
+                        client_socket = context.wrap_socket(client_socket, server_side=True)
+                    except ssl.SSLError as e:
+                        print(f"[CENTRAL] Error handshake SSL con {addr}: {e}")
+                        client_socket.close()
+                        continue
+                print(f"[CENTRAL] Conexión segura entrante desde {addr}")
                 threading.Thread(target=self.manejar_estacion, args=(client_socket, addr), daemon=True).start()
             except Exception as e:
-                print(f"[CENTRAL] Error al aceptar conexión: {e}")
+                if self.running:
+                    print(f"[CENTRAL] Error al aceptar conexión: {e}")
                 break
 
     def manejar_estacion(self, client_socket, addr):
