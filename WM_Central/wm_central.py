@@ -524,7 +524,6 @@ class WM_Central:
             self.producer.poll(0)
 
     def forzar_inicio_riego(self, ws_id: str, operator_id: str, duracion: int = 60, caudal: float = 10.0):
-        print(f"[CENTRAL] Orden administrativa: Forzar inicio de riego en {ws_id}")
         self.manejar_peticion_riego("CENTRAL_ADMIN", ws_id, duracion, caudal)
 
     def forzar_bloqueo_estacion(self, ws_id: str):
@@ -534,11 +533,10 @@ class WM_Central:
         estado_actual = estacion[2]
         if estado_actual in ["AVAILABLE", "WATERING", "LEAK"]:
             database.finalizarRiegoEstacion(ws_id, status="OUT_OF_SERVICE")
-            print(f"[CENTRAL] Estación {ws_id} bloqueada (Estado -> 'OUT_OF_SERVICE').")
+            database.registrarAuditoria("ADMIN", "API_CENTRAL", "WS_BLOCKED", f"Estación {ws_id} bloqueada manualmente")
             self.enviar_orden_a_estacion(ws_id, "STOP")
             return f"Estación {ws_id} bloqueada correctamente."
         else:
-            print(f"[CENTRAL] Ignorado: Intento de bloquear {ws_id} desde {estado_actual}.")
             return f"Acción denegada: La estación ya está {estado_actual}."
 
     def forzar_activación_estacion(self, ws_id: str):
@@ -546,21 +544,20 @@ class WM_Central:
         if not estacion:
             return f"Error: Estación {ws_id} no encontrada."
         estado_actual = estacion[2]
-        if estado_actual == "OUT_OF_SERVICE":
+        if estado_actual == "OUT_OF_SERVICE" and estacion[9]:
             database.actualizarEstado(ws_id, "AVAILABLE")
-            print(f"[CENTRAL] Estación {ws_id} reactivada (Estado -> 'AVAILABLE').")
+            database.registrarAuditoria("ADMIN", "API_CENTRAL", "WS_ACTIVATED", f"Estación {ws_id} reactivada manualmente.")
             self.enviar_orden_a_estacion(ws_id, "ACTIVATE")
             return f"Estación {ws_id} activada correctamente."
         else:
-            print(f"[CENTRAL] Ignorado: Intento de activar {ws_id} desde {estado_actual}.")
-            return f"Acción denegada: Solo se puede activar desde OUT_OF_SERVICE."
+            return f"Acción denegada: Solo se puede activar desde OUT_OF_SERVICE con clave válida."
 
-
-    def procesar_clima_estacion(self, ws_id: str, city: str, temp_c: float, condition: str, alert: bool):
+    def procesar_clima_estacion(self, ws_id: str, city: str, temp_c: float, condition: str, alert: bool, ip_origen: str = "WM_W"):
             estacion = database.obtenerEstacion(ws_id)
             if not estacion:
                 return False, f"Estación {ws_id} no encontrada"
 
+            database.actualizarClimaEstacion(ws_id, alert, temp_c, condition, city if city else None)
             with self.lock_clima:
                 self.clima_estaciones[ws_id] = {
                     "city": city,
@@ -572,27 +569,23 @@ class WM_Central:
                 estado_actual = estacion[2]
 
                 if alert:
+                    database.registrarAuditoria("WM_W", ip_origen, "WEATHER_ALERT", f"Alerta en {ws_id} ({city}: {temp_c:.1f}ºC, {condition})")
+                    self.registrar_error_sistema(f"WS {ws_id} no disponible. Alerta climática ({temp_c:.1f}ºC, {condition})")
                     if estado_actual == "WATERING":
-                        
                         self.bloqueo_climatico_pendiente.add(ws_id)
-                        print(f"[CENTRAL - CLIMA] Alerta en {ws_id} ({city}: {temp_c:.1f}°C, {condition}). "
-                            f"Se bloqueará al finalizar el riego actual.")
                     elif estado_actual in ["AVAILABLE", "LEAK"]:
                         database.actualizarEstado(ws_id, "OUT_OF_SERVICE")
                         self.bloqueadas_por_clima.add(ws_id)
                         self.enviar_orden_a_estacion(ws_id, "STOP")
-                        print(f"[CENTRAL - CLIMA] Alerta en {ws_id} ({city}: {temp_c:.1f}°C, {condition}). "
-                            f"Estado -> OUT_OF_SERVICE.")
                 else:
-                    
                     self.bloqueo_climatico_pendiente.discard(ws_id)
                     if ws_id in self.bloqueadas_por_clima:
                         self.bloqueadas_por_clima.remove(ws_id)
-                        if estado_actual == "OUT_OF_SERVICE":
+                        self.limpiar_error_ws(ws_id)
+                        database.registrarAuditoria("WM_W", ip_origen, "WEATHER_CLEAR", f"Clima favorable restaurado en {ws_id} ({city})")
+                        if estado_actual == "OUT_OF_SERVICE" and estacion[9]:
                             database.actualizarEstado(ws_id, "AVAILABLE")
                             self.enviar_orden_a_estacion(ws_id, "ACTIVATE")
-                            print(f"[CENTRAL - CLIMA] Clima favorable en {ws_id} ({city}). "
-                                f"Estación restaurada -> AVAILABLE.")
 
             return True, "Clima procesado correctamente"
 
